@@ -226,7 +226,8 @@ def ensure_schema(con):
         closed_at    TEXT,              -- 締めた日時(NULL=進行中)
         total_count  INTEGER,           -- 基準日の在庫点数
         total_list   INTEGER,           -- 基準日の上代合計
-        total_cost   INTEGER            -- 基準日の下代合計
+        total_cost   INTEGER,           -- 基準日の下代合計
+        auto_key     TEXT               -- 自動で取った控えの目印(例 FY-2026-12)。二重取り防止
     )""")
     con.execute("""CREATE TABLE IF NOT EXISTS stocktake_snapshot (
         batch_id    INTEGER NOT NULL,
@@ -382,6 +383,8 @@ def ensure_schema(con):
         ("cash_movements", "voided_by", "TEXT"),
         ("cash_movements", "voided_reason", "TEXT"),
         ("cash_movements", "operator", "TEXT"),
+        # 自動で取った在庫の控えの目印(同じ期末で二重に取らないため)。2026-11-16
+        ("stocktake_batches", "auto_key", "TEXT"),
     ]
     changed = False
     for table, col, decl in adds:
@@ -504,28 +507,59 @@ def _stocktake_started(con):
     return row[0] if row and row[0] else None
 
 
-def stocktake_open_batch(con):
-    """進行中の棚卸し(控え)を返す。無ければ None。"""
-    con.row_factory = sqlite3.Row
-    return con.execute("""SELECT * FROM stocktake_batches
-                          WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1""").fetchone()
+FISCAL_MONTH_KEY = "fiscal_month"        # 決算月(既定12)。設定・マスターから変えられる
+ACTIVE_BATCH_KEY = "stocktake_active_batch"   # いま数えている控え(無ければ棚卸しをしていない)
 
 
-def stocktake_start(con, note=""):
-    """★棚卸しを始める = その瞬間の在庫を丸ごと控える(2026-11-05 店の指定)。
+def fiscal_month(con):
+    """決算月(1〜12)。既定は12月。"""
+    r = con.execute("SELECT value FROM app_settings WHERE key=?", (FISCAL_MONTH_KEY,)).fetchone()
+    try:
+        m = int(str(r[0])) if r and r[0] else 12
+    except (TypeError, ValueError):
+        m = 12
+    return m if 1 <= m <= 12 else 12
 
-    押した時刻が**基準日**になる。以後この控えは動かないので、**営業しながら何日
-    かけてもよい**。上代・下代も写し取るので、あとから価格を直しても**年度末の
-    在庫金額は変わらない**。
-    ★進行中の棚卸しがあれば締めてから始める(控えは残るので、年度末在庫の帳票は
-      いつでも出せる)。
+
+def set_fiscal_month(con, month):
+    try:
+        m = int(str(month).strip())
+    except (TypeError, ValueError):
+        raise ValueError("決算月は1〜12の数字で選んでください")
+    if not 1 <= m <= 12:
+        raise ValueError("決算月は1〜12で選んでください")
+    _set_setting(con, FISCAL_MONTH_KEY, str(m))
+    con.commit()
+    return {"fiscal_month": m}
+
+
+def _month_last_day(y, m):
+    return datetime.date(y + (m // 12), (m % 12) + 1, 1) - datetime.timedelta(days=1)
+
+
+def last_fiscal_end(today, month):
+    """今日より前に過ぎた直近の決算期末の日付を返す。
+    ★期末の当日はまだ終わっていないので、控えは**翌日以降**に取る。"""
+    end = _month_last_day(today.year, month)
+    if today <= end:
+        end = _month_last_day(today.year - 1, month)
+    return end
+
+
+def take_stock_snapshot(con, note=None, auto_key=None):
+    """★在庫の控えを1件作る(2026-11-16 作り直し)。**記録するだけ**。
+
+    ★棚卸しの進捗(stocktake_checks)には**一切触らない**。
+      ここを一緒にすると、毎年末の自動の控えが**数えている途中の棚卸しを消してしまう**
+      (2026-11-16 店とのやりとりで気づいた。1日で終わらないから複数日かけるのが目的
+       なのに、それを消しては本末転倒)。
+    上代・下代も写し取るので、あとから価格を直しても**その時点の在庫金額は変わらない**。
+    auto_key … 自動で取った控えの目印(同じ期末で二重に取らないため)
     """
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     with write_lock(con):
-        con.execute("UPDATE stocktake_batches SET closed_at=? WHERE closed_at IS NULL", (now,))
-        con.execute("DELETE FROM stocktake_checks")
-        cur = con.execute("INSERT INTO stocktake_batches(taken_at, note) VALUES (?,?)",
-                          (now, (str(note or "").strip() or None)))
+        cur = con.execute("INSERT INTO stocktake_batches(taken_at, note, auto_key) VALUES (?,?,?)",
+                          (now, (str(note or "").strip() or None), auto_key))
         bid = cur.lastrowid
         con.execute("""INSERT INTO stocktake_snapshot
                        (batch_id,product_key,product_no,name,category,location,supplier,list_price,cost_price)
@@ -535,18 +569,90 @@ def stocktake_start(con, note=""):
                              FROM stocktake_snapshot WHERE batch_id=?""", (bid,)).fetchone()
         con.execute("""UPDATE stocktake_batches SET total_count=?, total_list=?, total_cost=?
                        WHERE id=?""", (row[0], row[1], row[2], bid))
-    _set_setting(con, "stocktake_started_at", now)
-    return {"ok": True, "batch_id": bid, "taken_at": now,
+    return {"ok": True, "batch_id": bid, "taken_at": now, "note": note,
             "total_count": row[0], "total_list": row[1], "total_cost": row[2]}
 
 
+def auto_fiscal_snapshot(con, today=None):
+    """★決算期末の控えを自動で取る(2026-11-16 店の指定)。押し忘れを無くすため。
+
+    自動バックアップと同じ「日付が変わったか見る」仕組みから呼ぶ。期末の**翌日以降**に
+    初めて起動した時に取れるので、**大晦日に店のPCを落としていても大丈夫**
+    (翌朝の起動時はまだ1件も売れていないので、期末の在庫と同じ)。
+    同じ期末で二重に取らないよう auto_key で見分ける。
+    取るだけで、棚卸しの進捗には触らない。
+    戻り: 取ったら控えの情報 / 取る必要が無ければ None
+    """
+    today = today or datetime.date.today()
+    m = fiscal_month(con)
+    end = last_fiscal_end(today, m)
+    key = "FY-%04d-%02d" % (end.year, end.month)
+    if con.execute("SELECT 1 FROM stocktake_batches WHERE auto_key=?", (key,)).fetchone():
+        return None
+    # ★在庫が1件も無い時は取らない(DBを入れ替えた直後などに空の控えを作らない)
+    if not con.execute("SELECT 1 FROM products WHERE state='在庫' LIMIT 1").fetchone():
+        return None
+    return take_stock_snapshot(con, "%d年%d月末(年度末)" % (end.year, end.month), auto_key=key)
+
+
+def stocktake_open_batch(con):
+    """いま数えている控えを返す。棚卸しをしていなければ None。"""
+    con.row_factory = sqlite3.Row
+    r = con.execute("SELECT value FROM app_settings WHERE key=?", (ACTIVE_BATCH_KEY,)).fetchone()
+    if not r or not r[0]:
+        return None
+    return con.execute("SELECT * FROM stocktake_batches WHERE id=?", (r[0],)).fetchone()
+
+
+def stocktake_start(con, batch_id=None, note=None):
+    """★棚卸しを始める(2026-11-16 作り直し)。**どの控えを数えるか**を決める。
+
+    batch_id を渡せばその控え(例: 自動で取った年度末)を数える。渡さなければ
+    **その場で新しく控えを取って**数える(月末以外に棚卸しをしたい時)。
+    ★数えた記録(stocktake_checks)はここでだけ消える。自動の控えでは消えない。
+    """
+    con.row_factory = sqlite3.Row
+    if batch_id:
+        b = con.execute("SELECT * FROM stocktake_batches WHERE id=?", (int(batch_id),)).fetchone()
+        if not b:
+            raise ValueError("その控えが見つかりません")
+        bid, taken_at = b["id"], b["taken_at"]
+        info = {"batch_id": bid, "taken_at": taken_at, "note": b["note"],
+                "total_count": b["total_count"], "total_list": b["total_list"],
+                "total_cost": b["total_cost"], "reused": True}
+    else:
+        r = take_stock_snapshot(con, note)
+        bid, taken_at = r["batch_id"], r["taken_at"]
+        info = dict(r, reused=False)
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    with write_lock(con):
+        con.execute("DELETE FROM stocktake_checks")
+        con.execute("UPDATE stocktake_batches SET closed_at=NULL WHERE id=?", (bid,))
+        _set_setting(con, ACTIVE_BATCH_KEY, str(bid))
+        _set_setting(con, "stocktake_started_at", now)
+    info["ok"] = True
+    info["started_at"] = now
+    return info
+
+
+def rename_stocktake_batch(con, batch_id, note):
+    """控えに名前を付ける/変える(「2026年度末」など)。"""
+    if not con.execute("SELECT 1 FROM stocktake_batches WHERE id=?", (int(batch_id),)).fetchone():
+        raise ValueError("その控えが見つかりません")
+    con.execute("UPDATE stocktake_batches SET note=? WHERE id=?",
+                (str(note or "").strip()[:60] or None, int(batch_id)))
+    con.commit()
+    return {"ok": True, "batch_id": int(batch_id), "note": note}
+
+
 def stocktake_close(con):
-    """棚卸しを締める(控えはそのまま残り、年度末在庫の帳票に使える)。"""
+    """棚卸しを締める。★控えはそのまま残るので、年度末在庫の帳票はいつでも出せる。"""
     b = stocktake_open_batch(con)
     if not b:
         raise ValueError("進行中の棚卸しがありません")
     con.execute("UPDATE stocktake_batches SET closed_at=? WHERE id=?",
                 (datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), b["id"]))
+    _set_setting(con, ACTIVE_BATCH_KEY, "")
     con.commit()
     return {"ok": True, "batch_id": b["id"]}
 
@@ -619,8 +725,11 @@ def stocktake_summary(con):
 def stocktake_batches(con):
     """控えの一覧(年度末在庫の帳票で選ぶため)。新しい順。"""
     con.row_factory = sqlite3.Row
+    act = stocktake_open_batch(con)
+    act_id = act["id"] if act else None
     return [{"id": r["id"], "taken_at": r["taken_at"], "note": r["note"], "closed_at": r["closed_at"],
-             "total_count": r["total_count"], "total_list": r["total_list"], "total_cost": r["total_cost"]}
+             "total_count": r["total_count"], "total_list": r["total_list"], "total_cost": r["total_cost"],
+             "auto": bool(r["auto_key"]), "active": r["id"] == act_id}
             for r in con.execute("SELECT * FROM stocktake_batches ORDER BY id DESC")]
 
 
@@ -655,7 +764,7 @@ def stocktake_stock_report(con, batch_id):
 
 
 def stocktake_reset(con):
-    """棚卸しの確認記録を全消去(新しい棚卸しを始める)。★控えも取り直す。"""
+    """棚卸しの確認記録を全消去(新しい棚卸しを始める)。★その場で控えを取り直す。"""
     return stocktake_start(con)
 
 

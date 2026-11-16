@@ -141,6 +141,23 @@ def backup_daemon():
                     last_date = today
         except Exception as e:  # noqa: BLE001 バックアップの失敗でサーバーを落とさない
             print(f"[バックアップ・自動] 失敗: {e}")
+        # ★決算期末の在庫の控えを自動で取る(2026-11-16 店の指定)。押し忘れを無くすため。
+        #   期末の**翌日以降**に初めて起動した時に取れるので、大晦日に店のPCを落として
+        #   いても大丈夫(翌朝の起動時はまだ1件も売れていないので、期末の在庫と同じ)。
+        #   ★取るだけで、数えている途中の棚卸しには**触らない**。
+        try:
+            con = connect()
+            try:
+                snap = db_query.auto_fiscal_snapshot(con)
+            finally:
+                con.close()
+            if snap:
+                msg = (f"[在庫の控え・自動] {snap['note']} を取りました"
+                       f"（{snap['total_count']:,}点 / 下代 ¥{snap['total_cost']:,}）")
+                print(msg)
+                applog.write("在庫の控え", msg)
+        except Exception as e:  # noqa: BLE001 控えの失敗でサーバーを落とさない
+            print(f"[在庫の控え・自動] 失敗: {e}")
         time.sleep(600)   # 10分ごとに日付が変わったかを確認
 
 
@@ -502,7 +519,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/customer_ranking", "/api/prescription_search", "/api/rank_preview",
                         "/api/rank_rules", "/api/receivables_summary", "/api/stock_stats",
                         "/api/search_options", "/api/detailed_search", "/api/stocktake_summary",
-                        "/api/stocktake_batches", "/api/stocktake_stock_report",
+                        "/api/stocktake_batches", "/api/stocktake_stock_report", "/api/fiscal_month",
                         "/api/receipt_doc_history",
                         "/api/multi_search_fields"):
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
@@ -566,6 +583,8 @@ class Handler(BaseHTTPRequestHandler):
                         result = {"stockStats": ss}
                     elif path == "/api/stocktake_summary":
                         result = db_query.stocktake_summary(con)
+                    elif path == "/api/fiscal_month":
+                        result = {"fiscal_month": db_query.fiscal_month(con)}
                     elif path == "/api/stocktake_batches":
                         # 控えの一覧(年度末在庫の帳票で選ぶため)。2026-11-05
                         result = {"batches": db_query.stocktake_batches(con)}
@@ -652,6 +671,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/correct_line_amount",   # 売上金額の訂正(金額と売掛を動かす)。2026-11-07
         "/api/stocktake_scan", "/api/stocktake_reset",
         "/api/stocktake_start", "/api/stocktake_close",   # 棚卸しの控え(2026-11-05)
+        "/api/stocktake_snapshot", "/api/stocktake_rename", "/api/fiscal_month",  # 2026-11-16
         "/api/settle_consignment",
         "/api/consign_to_stock",   # 受託品の買取(在庫と原価を動かす)。2026-10-01
         "/api/point_settings", "/api/tag_settings", "/api/warranty_settings",
@@ -1182,7 +1202,23 @@ class Handler(BaseHTTPRequestHandler):
                 # ★棚卸しを始める = その瞬間の在庫を丸ごと控える(2026-11-05 店の指定)
                 con = connect()
                 try:
-                    result = db_query.stocktake_start(con, payload.get("note"))
+                    result = db_query.stocktake_start(con, payload.get("batch_id"), payload.get("note"))
+                except ValueError as e:
+                    return self._send(200, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"))
+                finally:
+                    con.close()
+                return self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            if path in ("/api/stocktake_snapshot", "/api/stocktake_rename", "/api/fiscal_month"):
+                # 在庫の控えを取るだけ / 控えに名前を付ける / 決算月を決める(2026-11-16)
+                con = connect()
+                try:
+                    if path == "/api/stocktake_snapshot":
+                        result = db_query.take_stock_snapshot(con, payload.get("note"))
+                    elif path == "/api/stocktake_rename":
+                        result = db_query.rename_stocktake_batch(con, payload.get("batch_id"),
+                                                                 payload.get("note"))
+                    else:
+                        result = db_query.set_fiscal_month(con, payload.get("fiscal_month"))
                 except ValueError as e:
                     return self._send(200, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"))
                 finally:
