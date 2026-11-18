@@ -6054,8 +6054,10 @@ def regroup_sale_lines(con, p):
       (金額そのものを変えたい時は correct_sale_line_amount を使う。役割を分けている)。
 
     受託品の扱い(店の場面はどちらも受託品):
-      ・行が増える … 商品番号を書けば**既にある受託品**(宝飾ナビから引き継いだ古い番号も可)を
-        使う。空なら**新しい受託品を作る**(メーカーは元と同じ)
+      ・行が増える … 画面の「**商品を選ぶ**」で**既にある商品**(宝飾ナビから引き継いだ古い
+        受託品も可)を割り当てる。空なら**新しい受託品を作る**(メーカーは元と同じ)
+        ★割り当てた商品は「番号を紐づけ」と同じ守りを通す:**在庫から落とす**／
+          **すでに売れている品・別の明細に付いている品は断る**(2026-11-18 店の報告で追加)
       ・行が減る   … 使われなくなった受託品は、**未精算なら消す**。
         **精算済み(原価が入っている)なら消さずに残す**——納品書と突き合わせた記録なので、
         勝手に消してはいけない。残した分は戻り値で知らせる
@@ -6109,27 +6111,68 @@ def regroup_sale_lines(con, p):
             raise ValueError("品名を入力してください")
         if amt < 0:
             raise ValueError("金額は0以上で入力してください")
-        out.append({"name": nm, "amount": amt, "product_no": str(r.get("product_no") or "").strip()})
+        out.append({"name": nm, "amount": amt,
+                    # ★画面は「商品を選ぶ」で**商品キー**を渡す(同番号の別商品を取り違えないため)。
+                    #   product_no は手入力・外部からの呼び出し向けの保険として残す
+                    "key_in": str(r.get("product_key") or "").strip(),
+                    "product_no": str(r.get("product_no") or "").strip()})
     before_total = sum(int(x["amount"] or 0) for x in src)
     after_total = sum(x["amount"] for x in out)
     if before_total != after_total:
         raise ValueError(f"合計が合いません（元 ¥{before_total:,} / 組み替え後 ¥{after_total:,}）。"
                          "金額そのものを変える時は「金額を訂正」を使ってください")
 
-    # 指定された商品番号を解決(昔の受託番号も使える)
+    # 指定された商品を解決(画面は商品キーを渡す。番号の手入力も受ける)
     for o in out:
-        o["product_key"] = None
-        if not o["product_no"]:
+        o["product_key"] = o.pop("key_in", "") or None
+        o["attach"] = None
+        if o["product_key"] or not o["product_no"]:
             continue
         where, wargs = _resolve_code_conditions(o["product_no"])
         hit = con.execute("SELECT product_key, name, COALESCE(is_consignment,0) c "
                           "FROM products WHERE " + where, wargs).fetchall()
+        # ★照合は**完全一致**なので、5桁の品番だけ・途中まで・英字の大小違いは当たらない
+        #   (在庫検索は部分一致なので「検索では出るのに無いと言われる」になる)。
+        #   画面の「商品を選ぶ」で探して選ぶよう案内する。2026-11-18 店の報告
         if not hit:
-            raise ValueError(f"商品番号「{o['product_no']}」が台帳にありません")
+            raise ValueError(f"商品番号「{o['product_no']}」が台帳にありません"
+                             "（番号の一部だけでは当たりません）。"
+                             "「商品を選ぶ」から探して選んでください")
         if len(hit) > 1:
             raise ValueError(f"商品番号「{o['product_no']}」の商品が {len(hit)} 件あります。"
-                             "どれか1つに絞れる番号を入れてください")
+                             "「商品を選ぶ」から選んでください")
         o["product_key"] = hit[0]["product_key"]
+
+    # ★組み替え先に指定された商品の歯止め(2026-11-18 店の報告で足した)。
+    #   「番号を紐づけ」(link_sale_line_product)と同じ守りを入れる。これが無いと
+    #     ・店頭にある在庫品を指定すると、売ったのに**在庫のまま残る**(棚卸しが合わない)
+    #     ・既に売れている品を指定できてしまい、**1点を二重に売った形**になる
+    #   ※元の明細に付いていた商品(src_keys)は、すでに売れている状態が正なので対象外
+    src_keys = {x["product_key"] for x in src if x["product_key"]}
+    picked = set()
+    for o in out:
+        pk = o["product_key"]
+        if not pk:
+            continue
+        if pk in picked:
+            raise ValueError("同じ商品を2つの行に割り当てることはできません")
+        picked.add(pk)
+        if pk in src_keys:
+            continue
+        prod = con.execute("SELECT product_key, product_no, name, state, list_price, "
+                           "COALESCE(is_consignment,0) c FROM products WHERE product_key=?",
+                           (pk,)).fetchone()
+        if not prod:
+            raise ValueError("指定された商品が商品台帳に見つかりません")
+        label = prod["name"] or prod["product_no"] or pk
+        if prod["state"] == "売上":
+            raise ValueError(f"「{label}」はすでに販売済みです（1点を二重に売った形になります）")
+        if prod["state"] not in ("在庫", "受託"):
+            raise ValueError(f"「{label}」は在庫状態ではありません（状態: {prod['state']}）")
+        if con.execute("SELECT COUNT(*) FROM sale_lines "
+                       "WHERE product_key=? AND COALESCE(voided,0)=0", (pk,)).fetchone()[0]:
+            raise ValueError(f"「{label}」はすでに別の売上明細に紐づいています")
+        o["attach"] = {"name": label, "list_price": prod["list_price"]}
 
     # 番号を書かなかった行に、元の明細の商品を順に割り当てる
     used = {o["product_key"] for o in out if o["product_key"]}
@@ -6154,6 +6197,8 @@ def regroup_sale_lines(con, p):
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     kept_settled = []
     kept_other = []
+    attached = []
+    back_to_stock = []
     with write_lock(con):
         # 既にある明細を上から書き換え、足りなければ足し、余ったら「組み替え」で外す
         for i, o in enumerate(out):
@@ -6180,11 +6225,37 @@ def regroup_sale_lines(con, p):
                            WHERE product_key=? AND COALESCE(is_consignment,0)=1
                              AND COALESCE(consign_settled,0)=0 AND product_no LIKE '受託%'""",
                         (o["name"], o["amount"], 1 if o.get("created") else 0, o["product_key"]))
-        # 使われなくなった受託品の後始末
+        # ★新しく紐づけた商品は**在庫から落とす**(「番号を紐づけ」と同じ扱い)。
+        #   落とさないと、売れているのに在庫に残り続けて棚卸しが合わなくなる。
+        #   定価・割引率も商品台帳のものを入れ直す(領収書・保証書の体裁をそろえるため)
+        for o in out:
+            if not o.get("attach"):
+                continue
+            lp = int(o["attach"]["list_price"] or 0) or None
+            disc = (round((lp - o["amount"]) / lp * 1000) / 10.0
+                    if lp and 0 < o["amount"] < lp else None)
+            con.execute("UPDATE sale_lines SET list_price=?, discount_rate=? WHERE line_id=?",
+                        (lp, disc, o["line_id"]))
+            con.execute("UPDATE products SET state='売上' WHERE product_key=? AND state IN ('在庫','受託')",
+                        (o["product_key"],))
+            con.execute("""INSERT INTO stock_events(product_key,event_type,qty_delta,ref_slip_id)
+                           VALUES (?,?,?,?)""", (o["product_key"], "売上引落", -1, slip_id))
+            attached.append(o["attach"]["name"])
+        # 使われなくなった商品の後始末
         still = {o["product_key"] for o in out}
         for x in src:
             pk = x["product_key"]
-            if not pk or pk in still or not x["consign"]:
+            if not pk or pk in still:
+                continue
+            if not x["consign"]:
+                # ★在庫品が使われなくなったら**在庫に戻す**(2026-11-18)。戻さないと
+                #   「売ってもいない品が在庫から消えたまま」になり、やはり棚卸しが合わない
+                if not con.execute("SELECT COUNT(*) FROM sale_lines "
+                                   "WHERE product_key=? AND COALESCE(voided,0)=0", (pk,)).fetchone()[0]:
+                    con.execute("UPDATE products SET state='在庫' WHERE product_key=? AND state='売上'", (pk,))
+                    con.execute("""INSERT INTO stock_events(product_key,event_type,qty_delta,ref_slip_id)
+                                   VALUES (?,?,?,?)""", (pk, "返品", 1, slip_id))
+                    back_to_stock.append(x["name"])
                 continue
             if x["settled"]:
                 kept_settled.append(x["name"])      # 精算済みは消さない(納品書と合わせた記録)
@@ -6210,7 +6281,8 @@ def regroup_sale_lines(con, p):
     return {"ok": True, "slip_id": slip_id, "total": before_total,
             "before_count": len(src), "after_count": len(out),
             "created": [o["name"] for o in out if o.get("created")],
-            "kept_settled": kept_settled, "kept_other": kept_other, "done_at": now}
+            "kept_settled": kept_settled, "kept_other": kept_other,
+            "attached": attached, "back_to_stock": back_to_stock, "done_at": now}
 
 
 def sale_line_corrections(con, line_id):
