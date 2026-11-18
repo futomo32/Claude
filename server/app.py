@@ -520,6 +520,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/rank_rules", "/api/receivables_summary", "/api/stock_stats",
                         "/api/search_options", "/api/detailed_search", "/api/stocktake_summary",
                         "/api/stocktake_batches", "/api/stocktake_stock_report", "/api/fiscal_month",
+                        "/api/regroup_lines",
                         "/api/receipt_doc_history",
                         "/api/multi_search_fields"):
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
@@ -583,6 +584,9 @@ class Handler(BaseHTTPRequestHandler):
                         result = {"stockStats": ss}
                     elif path == "/api/stocktake_summary":
                         result = db_query.stocktake_summary(con)
+                    elif path == "/api/regroup_lines":
+                        # 組み替えの画面用: その会計の明細を返す(まとめたい行を選べるように)
+                        result = db_query.slip_lines_for_regroup(con, q1("line_id"))
                     elif path == "/api/fiscal_month":
                         result = {"fiscal_month": db_query.fiscal_month(con)}
                     elif path == "/api/stocktake_batches":
@@ -669,6 +673,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/supplier_save",   # 仕入先の追加・改名・削除(商品台帳の仕入先名を動かす)。2026-10-12
         "/api/master_item", "/api/rank_apply", "/api/rank_rules",
         "/api/correct_line_amount",   # 売上金額の訂正(金額と売掛を動かす)。2026-11-07
+        "/api/regroup_lines",        # 明細の組み替え(分ける/まとめる)。2026-11-18
         "/api/stocktake_scan", "/api/stocktake_reset",
         "/api/stocktake_start", "/api/stocktake_close",   # 棚卸しの控え(2026-11-05)
         "/api/stocktake_snapshot", "/api/stocktake_rename", "/api/fiscal_month",  # 2026-11-16
@@ -1183,6 +1188,18 @@ class Handler(BaseHTTPRequestHandler):
                 con = connect()
                 result = db_query.stocktake_reset(con)
                 con.close()
+                return self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/regroup_lines":
+                # ★明細の組み替え(2026-11-18 店の指定)。1点を2点に分ける/3点を2点にまとめる。
+                #   合計が変わらないことが条件なので、売上・日報・売掛・ポイントは動かない。
+                con = connect()
+                try:
+                    payload["operator"] = user.get("id")
+                    result = db_query.regroup_sale_lines(con, payload)
+                except ValueError as e:
+                    return self._send(200, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"))
+                finally:
+                    con.close()
                 return self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
             if path == "/api/correct_line_amount":
                 # ★売上明細の金額を訂正する(2026-11-07 店の指定)。取消して打ち直さずに直す。

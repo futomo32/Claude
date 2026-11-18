@@ -212,6 +212,19 @@ def ensure_schema(con):
         recv_applied INTEGER             -- 売掛の残高から引いた額
     )""")
     con.execute("CREATE INDEX IF NOT EXISTS idx_slc_line ON sale_line_corrections(line_id)")
+    # ★明細の組み替え(2026-11-18 店の指定)。1点を2点に分ける/3点を2点にまとめる。
+    #   ★合計は変えない決まりなので、売上・日報・売掛・ポイント・買上累計は動かない。
+    con.execute("""CREATE TABLE IF NOT EXISTS sale_line_regroups (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        slip_id      INTEGER,
+        done_at      TEXT NOT NULL,
+        done_by      TEXT,
+        done_staff   TEXT,
+        reason       TEXT,
+        before_json  TEXT,   -- 元が何行でいくらだったか
+        after_json   TEXT,   -- 組み替え後
+        total        INTEGER
+    )""")
     # ★棚卸しの「控え」(2026-11-05 店の指定)。棚卸しを始めた瞬間の在庫を丸ごと写し取る。
     #   それまでは分母が**今この瞬間の在庫**だったため、営業しながら何日もかけると
     #     ・確認済みの商品が売れると**進捗が巻き戻る**
@@ -385,6 +398,10 @@ def ensure_schema(con):
         ("cash_movements", "operator", "TEXT"),
         # 自動で取った在庫の控えの目印(同じ期末で二重に取らないため)。2026-11-16
         ("stocktake_batches", "auto_key", "TEXT"),
+        # ★組み替えで消えた明細の印(2026-11-18)。voided=1 にして集計からは外すが、
+        #   「取消」ではないので**日報の返品行・返金の内訳には出さない**。
+        #   合計は残った行で保たれているため、返品のマイナスを立てると二重に減る。
+        ("sale_lines", "void_kind", "TEXT"),
     ]
     changed = False
     for table, col, decl in adds:
@@ -1919,6 +1936,12 @@ _AMOUNT_ON_SALE_DAY = """COALESCE((SELECT c.old_amount FROM sale_line_correction
                                    WHERE c.line_id = l.line_id
                                      AND substr(c.corrected_at,1,10) > s.sold_at
                                    ORDER BY c.id LIMIT 1), l.amount)"""
+# ★「組み替え」で外した明細だけは、取消とまったく別扱い(2026-11-18)。
+#   組み替えは**合計が1円も変わらない**のが条件なので、金額は残った行がそのまま持っている。
+#   そのため、ふつうの取消のように「売った日は残して取消日にマイナス」をすると**二重に減る**。
+#   → 集計では**最初から無かったもの**として、売上にも返品にも一切出さない。
+#   (日報の合計は組み替えの前後で必ず同じ。内訳の品名と金額の割り方だけが変わる)
+_REGROUPED = "COALESCE(l.void_kind,'') = '組み替え'"
 
 
 def daily_sales(con, date):
@@ -1945,7 +1968,7 @@ def daily_sales(con, date):
         FROM sale_lines l JOIN sales_slips s ON l.slip_id = s.slip_id
         LEFT JOIN products p ON l.product_key = p.product_key
         LEFT JOIN customers c ON c.customer_id = s.customer_id
-        WHERE s.sold_at = ? AND NOT {_SAME_DAY_VOID}""", (str(date),)):
+        WHERE s.sold_at = ? AND NOT {_SAME_DAY_VOID} AND NOT {_REGROUPED}""", (str(date),)):
         row = {"cid": r["cid"], "name": r["cname"] or r["cid"], "item": r["item"],
                "info": r["info"], "amount": r["amount"] or 0,
                # 税率(2026-09-02)。日報の消費税を税率ごとに出すため
@@ -1970,6 +1993,7 @@ def daily_sales(con, date):
         LEFT JOIN products p ON l.product_key = p.product_key
         LEFT JOIN customers c ON c.customer_id = s.customer_id
         WHERE COALESCE(l.voided,0)=1 AND substr(COALESCE(l.voided_at,''),1,10) = ?
+              AND COALESCE(l.void_kind,'') <> '組み替え'
               AND NOT {_SAME_DAY_VOID}""", (str(date),)):
         method = r["rm"] or pay_fallback(r["pay_method"], r["credit_kind"])
         out.append({"cid": r["cid"], "name": r["cname"] or r["cid"], "item": r["item"],
@@ -2040,7 +2064,7 @@ def payment_totals(con, frm, to=None):
     for r in con.execute(f"""
         SELECT s.slip_id, s.pay_method pm, s.credit_kind ck, COALESCE(SUM(l.amount),0) t
         FROM sale_lines l JOIN sales_slips s ON l.slip_id = s.slip_id
-        WHERE s.sold_at >= ? AND s.sold_at <= ? AND NOT {same_day_slip}
+        WHERE s.sold_at >= ? AND s.sold_at <= ? AND NOT {same_day_slip} AND NOT {_REGROUPED}
         GROUP BY s.slip_id""", (str(frm), str(to))):
         if r["slip_id"] in seen:
             continue  # 内訳がある伝票は二重計上しない
@@ -2051,6 +2075,7 @@ def payment_totals(con, frm, to=None):
         SELECT l.refund_method rm, s.pay_method pm, s.credit_kind ck, COALESCE(SUM(l.amount),0) t
         FROM sale_lines l JOIN sales_slips s ON l.slip_id = s.slip_id
         WHERE COALESCE(l.voided,0)=1
+              AND COALESCE(l.void_kind,'') <> '組み替え'
               AND substr(COALESCE(l.voided_at,''),1,10) >= ? AND substr(COALESCE(l.voided_at,''),1,10) <= ?
               AND NOT {same_day_slip} AND NOT {_SAME_DAY_VOID}
         GROUP BY rm, pm, ck""", (str(frm), str(to))):
@@ -2089,7 +2114,8 @@ def slip_lines(con, frm, to, staff="", supplier="", store=""):
         FROM sale_lines l JOIN sales_slips s ON l.slip_id = s.slip_id
         LEFT JOIN products p ON l.product_key = p.product_key
         LEFT JOIN customers c ON c.customer_id = s.customer_id
-        WHERE s.sold_at >= ? AND s.sold_at <= ? AND NOT {_SAME_DAY_VOID}""" + staffsql + """
+        WHERE s.sold_at >= ? AND s.sold_at <= ? AND NOT {_SAME_DAY_VOID}
+              AND NOT {_REGROUPED}""" + staffsql + """
         ORDER BY s.sold_at""", args):
         out.append({"date": r["sold_at"], "name": r["cname"] or r["cid"], "item": r["item"],
                     "amount": r["amount"] or 0,
@@ -2114,7 +2140,8 @@ def slip_lines(con, frm, to, staff="", supplier="", store=""):
         LEFT JOIN customers c ON c.customer_id = s.customer_id
         WHERE COALESCE(l.voided,0)=1
               AND substr(COALESCE(l.voided_at,''),1,10) >= ? AND substr(COALESCE(l.voided_at,''),1,10) <= ?
-              AND NOT {_SAME_DAY_VOID}""" + staffsql.replace("s.staff_name", "l.voided_staff") + """
+              AND NOT {_SAME_DAY_VOID}
+              AND NOT {_REGROUPED}""" + staffsql.replace("s.staff_name", "l.voided_staff") + """
         ORDER BY vdate""", args):
         method = r["rm"] or pay_fallback(r["pay_method"], r["credit_kind"])
         out.append({"date": r["vdate"], "name": r["cname"] or r["cid"], "item": r["item"],
@@ -5989,6 +6016,201 @@ def correct_sale_line_amount(con, line_id, new_amount, operator=None, staff=None
             "diff": diff, "receivable_applied": applied, "corrected_at": now,
             "corrected_staff": staff, "reason": reason, "points": pts,
             "same_day": str(now)[:10] == str(r["sold_at"] or "")[:10]}
+
+
+def slip_lines_for_regroup(con, line_id):
+    """組み替えの画面用: その明細と、同じ会計の他の明細(取消済みを除く)を返す。
+    まとめたい行を画面で選べるようにするため。"""
+    con.row_factory = sqlite3.Row
+    r = con.execute("SELECT slip_id FROM sale_lines WHERE line_id=?", (int(line_id),)).fetchone()
+    if not r:
+        raise ValueError("対象の明細が見つかりません")
+    rows = []
+    for x in con.execute("""SELECT l.line_id, l.product_key, COALESCE(l.amount,0) amount,
+                                   COALESCE(l.free_name, p.name) name, p.product_no,
+                                   COALESCE(p.is_consignment,0) consign,
+                                   COALESCE(p.consign_settled,0) settled,
+                                   p.supplier,
+                                   (SELECT COUNT(*) FROM prescriptions rx WHERE rx.sale_line_id=l.line_id) rx
+                            FROM sale_lines l LEFT JOIN products p ON p.product_key=l.product_key
+                            WHERE l.slip_id=? AND COALESCE(l.voided,0)=0
+                            ORDER BY l.line_id""", (r["slip_id"],)):
+        rows.append({"line_id": x["line_id"], "name": x["name"], "amount": x["amount"],
+                     "product_no": x["product_no"], "consign": bool(x["consign"]),
+                     "settled": bool(x["settled"]), "supplier": x["supplier"],
+                     "has_rx": bool(x["rx"])})
+    return {"slip_id": r["slip_id"], "lines": rows}
+
+
+def regroup_sale_lines(con, p):
+    """★明細の組み替え(2026-11-18 店の指定)。1点を2点に分ける / 3点を2点にまとめる。
+
+    店の場面: 440,000円のペンダントネックレスを、後日ペンダント30万・ネックレス14万に
+    分けたい。逆に3点を2点にまとめたいこともある。**レジの打ち直しは手間**なので、
+    購入履歴から組み替えられるようにする。
+
+    ★歯止めは1つ:**合計が1円でも変わってはいけない**。
+      合計が動かないので、売上・日報・売掛・ポイント・買上累計は**一切動かない**
+      (金額そのものを変えたい時は correct_sale_line_amount を使う。役割を分けている)。
+
+    受託品の扱い(店の場面はどちらも受託品):
+      ・行が増える … 商品番号を書けば**既にある受託品**(宝飾ナビから引き継いだ古い番号も可)を
+        使う。空なら**新しい受託品を作る**(メーカーは元と同じ)
+      ・行が減る   … 使われなくなった受託品は、**未精算なら消す**。
+        **精算済み(原価が入っている)なら消さずに残す**——納品書と突き合わせた記録なので、
+        勝手に消してはいけない。残した分は戻り値で知らせる
+    ★消えた明細は voided=1 にするが void_kind='組み替え' を付ける。集計から外す仕組みは
+      取消と同じものを使い(あちこちの合計を直さずに済む)、**日報の返品行には出さない**
+      (合計は残った行で保たれているので、返品のマイナスを立てると二重に減る)。
+    """
+    con.row_factory = sqlite3.Row
+    ids = [int(x) for x in (p.get("line_ids") or []) if str(x).strip()]
+    rows_in = p.get("rows") or []
+    staff = str(p.get("staff") or "").strip()
+    reason = str(p.get("reason") or "").strip()[:200]
+    if not ids:
+        raise ValueError("組み替える明細が選ばれていません")
+    if not rows_in:
+        raise ValueError("組み替えたあとの内訳を入れてください")
+    if not staff:
+        raise ValueError("組み替えた担当者を選んでください")
+    if not reason:
+        raise ValueError("組み替えの理由を入力してください")
+
+    src = list(con.execute(
+        "SELECT l.line_id, l.slip_id, l.product_key, COALESCE(l.amount,0) amount, l.tax_rate, "
+        "       COALESCE(l.free_name, pr.name) name, pr.supplier, "
+        "       COALESCE(pr.is_consignment,0) consign, COALESCE(pr.consign_settled,0) settled, "
+        "       (SELECT COUNT(*) FROM prescriptions rx WHERE rx.sale_line_id=l.line_id) rx "
+        "FROM sale_lines l LEFT JOIN products pr ON pr.product_key=l.product_key "
+        "WHERE l.line_id IN (%s)" % ",".join("?" * len(ids)), ids))
+    if len(src) != len(ids):
+        raise ValueError("対象の明細が見つかりません")
+    if any(x["rx"] for x in src):
+        raise ValueError("メガネの処方箋が紐づいた明細は組み替えられません"
+                         "（紐付けが切れるため。取消して打ち直してください）")
+    slips = {x["slip_id"] for x in src}
+    if len(slips) != 1:
+        raise ValueError("同じ会計の明細どうしでないと組み替えられません")
+    slip_id = slips.pop()
+    if con.execute("SELECT COALESCE(voided,0) FROM sale_lines WHERE line_id IN (%s) AND COALESCE(voided,0)=1"
+                   % ",".join("?" * len(ids)), ids).fetchone():
+        raise ValueError("取消済みの明細は組み替えられません")
+
+    # 新しい内訳を読む
+    out = []
+    for r in rows_in:
+        nm = str(r.get("name") or "").strip()
+        try:
+            amt = int(str(r.get("amount") or 0).replace(",", "").strip())
+        except (TypeError, ValueError):
+            raise ValueError("金額は数字で入力してください")
+        if not nm:
+            raise ValueError("品名を入力してください")
+        if amt < 0:
+            raise ValueError("金額は0以上で入力してください")
+        out.append({"name": nm, "amount": amt, "product_no": str(r.get("product_no") or "").strip()})
+    before_total = sum(int(x["amount"] or 0) for x in src)
+    after_total = sum(x["amount"] for x in out)
+    if before_total != after_total:
+        raise ValueError(f"合計が合いません（元 ¥{before_total:,} / 組み替え後 ¥{after_total:,}）。"
+                         "金額そのものを変える時は「金額を訂正」を使ってください")
+
+    # 指定された商品番号を解決(昔の受託番号も使える)
+    for o in out:
+        o["product_key"] = None
+        if not o["product_no"]:
+            continue
+        where, wargs = _resolve_code_conditions(o["product_no"])
+        hit = con.execute("SELECT product_key, name, COALESCE(is_consignment,0) c "
+                          "FROM products WHERE " + where, wargs).fetchall()
+        if not hit:
+            raise ValueError(f"商品番号「{o['product_no']}」が台帳にありません")
+        if len(hit) > 1:
+            raise ValueError(f"商品番号「{o['product_no']}」の商品が {len(hit)} 件あります。"
+                             "どれか1つに絞れる番号を入れてください")
+        o["product_key"] = hit[0]["product_key"]
+
+    # 番号を書かなかった行に、元の明細の商品を順に割り当てる
+    used = {o["product_key"] for o in out if o["product_key"]}
+    spare = [x["product_key"] for x in src if x["product_key"] and x["product_key"] not in used]
+    consign_src = next((x for x in src if x["consign"]), None)
+    tax_rate = src[0]["tax_rate"]
+    for o in out:
+        if o["product_key"]:
+            continue
+        if spare:
+            o["product_key"] = spare.pop(0)
+            continue
+        # 足りないぶんは新しい受託品を作る(メーカーは元と同じ)
+        if not consign_src:
+            raise ValueError("行を増やすには、各行に商品番号を入れてください"
+                             "（元が受託品の場合だけ、空欄で新しく作れます）")
+        made = add_consignment(con, {"supplier": consign_src["supplier"],
+                                     "name": o["name"], "amount": o["amount"]})
+        o["product_key"] = made["product_key"]
+        o["created"] = True
+
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    kept_settled = []
+    kept_other = []
+    with write_lock(con):
+        # 既にある明細を上から書き換え、足りなければ足し、余ったら「組み替え」で外す
+        for i, o in enumerate(out):
+            if i < len(src):
+                con.execute("""UPDATE sale_lines SET product_key=?, free_name=?, amount=? WHERE line_id=?""",
+                            (o["product_key"], o["name"], o["amount"], src[i]["line_id"]))
+                o["line_id"] = src[i]["line_id"]
+            else:
+                cur = con.execute("""INSERT INTO sale_lines(slip_id,product_key,free_name,amount,tax_rate)
+                                     VALUES (?,?,?,?,?)""",
+                                  (slip_id, o["product_key"], o["name"], o["amount"], tax_rate))
+                o["line_id"] = cur.lastrowid
+        for x in src[len(out):]:
+            # ★free_name を必ず残す。下で受託品を消すと product_key が外れるため、
+            #   入れておかないと購入履歴に「何が組み替えられたか」が出なくなる
+            con.execute("""UPDATE sale_lines SET voided=1, void_kind='組み替え', voided_at=?,
+                                  voided_staff=?, voided_reason=?, free_name=COALESCE(free_name,?)
+                           WHERE line_id=?""",
+                        (now, staff, "組み替え: " + reason, x["name"], x["line_id"]))
+        # 受託品の名前・金額を組み替え後に合わせる(納品書と突き合わせる一覧に出るため)
+        for o in out:
+            con.execute("""UPDATE products SET name=?, list_price=?,
+                                  state=CASE WHEN ? THEN '売上' ELSE state END
+                           WHERE product_key=? AND COALESCE(is_consignment,0)=1
+                             AND COALESCE(consign_settled,0)=0 AND product_no LIKE '受託%'""",
+                        (o["name"], o["amount"], 1 if o.get("created") else 0, o["product_key"]))
+        # 使われなくなった受託品の後始末
+        still = {o["product_key"] for o in out}
+        for x in src:
+            pk = x["product_key"]
+            if not pk or pk in still or not x["consign"]:
+                continue
+            if x["settled"]:
+                kept_settled.append(x["name"])      # 精算済みは消さない(納品書と合わせた記録)
+                continue
+            # ★消す前に、取消にした明細から参照を外す(外さないと外部キーで落ちる)
+            con.execute("UPDATE sale_lines SET product_key=NULL "
+                        "WHERE product_key=? AND COALESCE(voided,0)=1", (pk,))
+            # まだどこかから参照が残っているなら消さない(台帳が壊れるため)
+            busy = con.execute("SELECT (SELECT COUNT(*) FROM sale_lines WHERE product_key=?) "
+                               "     + (SELECT COUNT(*) FROM stock_events WHERE product_key=?)",
+                               (pk, pk)).fetchone()[0]
+            if busy:
+                kept_other.append(x["name"])
+            else:
+                con.execute("DELETE FROM products WHERE product_key=? AND COALESCE(is_consignment,0)=1", (pk,))
+        con.execute("""INSERT INTO sale_line_regroups
+                         (slip_id,done_at,done_by,done_staff,reason,before_json,after_json,total)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (slip_id, now, str(p.get("operator") or "") or None, staff, reason,
+                     json.dumps([{"name": x["name"], "amount": x["amount"]} for x in src], ensure_ascii=False),
+                     json.dumps([{"name": o["name"], "amount": o["amount"]} for o in out], ensure_ascii=False),
+                     before_total))
+    return {"ok": True, "slip_id": slip_id, "total": before_total,
+            "before_count": len(src), "after_count": len(out),
+            "created": [o["name"] for o in out if o.get("created")],
+            "kept_settled": kept_settled, "kept_other": kept_other, "done_at": now}
 
 
 def sale_line_corrections(con, line_id):
