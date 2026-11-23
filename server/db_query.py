@@ -599,10 +599,23 @@ def auto_fiscal_snapshot(con, today=None):
     同じ期末で二重に取らないよう auto_key で見分ける。
     取るだけで、棚卸しの進捗には触らない。
     戻り: 取ったら控えの情報 / 取る必要が無ければ None
+
+    ★**期末から31日を過ぎていたら取らない**(2026-11-23 動作確認で見つけた不具合)。
+      これが無いと「期末より後ならいつでも取る」ため、たとえば**11月に初めて起動**した
+      だけで、**その日の在庫が「2025年12月末(年度末)」という名前で控えられる**
+      (11か月ぶんずれた中身に、年度末という名前が付く)。年度末の在庫金額は決算で使う
+      数字なので、**間違ったものが黙って残るのが一番まずい**。
+      新しいDBに入れ替えた直後・長く起動していなかった時も同じ事故になる。
+      → 期末の翌日〜31日以内(=翌月のうち)に起動した時だけ取る。大晦日にPCを
+        落としていても翌月のうちに1度起動すれば取れるので、店の運用は変わらない。
+      ★取らなかった時は auto_key を残さないので、**次の年度末はきちんと取れる**。
+        その年のぶんが要る時は、棚卸し画面から手で控えを取れる(名前も自分で付けられる)。
     """
     today = today or datetime.date.today()
     m = fiscal_month(con)
     end = last_fiscal_end(today, m)
+    if not (0 < (today - end).days <= 31):
+        return None
     key = "FY-%04d-%02d" % (end.year, end.month)
     if con.execute("SELECT 1 FROM stocktake_batches WHERE auto_key=?", (key,)).fetchone():
         return None
