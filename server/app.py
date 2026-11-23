@@ -520,7 +520,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/rank_rules", "/api/receivables_summary", "/api/stock_stats",
                         "/api/search_options", "/api/detailed_search", "/api/stocktake_summary",
                         "/api/stocktake_batches", "/api/stocktake_stock_report", "/api/fiscal_month",
-                        "/api/regroup_lines",
+                        "/api/regroup_lines", "/api/split_slip",
                         "/api/receipt_doc_history",
                         "/api/multi_search_fields"):
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
@@ -587,6 +587,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif path == "/api/regroup_lines":
                         # 組み替えの画面用: その会計の明細を返す(まとめたい行を選べるように)
                         result = db_query.slip_lines_for_regroup(con, q1("line_id"))
+                    elif path == "/api/split_slip":
+                        # 伝票分割の画面用: その会計の中身・支払の内訳・分割の可否。2026-11-23
+                        result = db_query.slip_split_preview(con, q1("line_id"))
                     elif path == "/api/fiscal_month":
                         result = {"fiscal_month": db_query.fiscal_month(con)}
                     elif path == "/api/stocktake_batches":
@@ -674,6 +677,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/master_item", "/api/rank_apply", "/api/rank_rules",
         "/api/correct_line_amount",   # 売上金額の訂正(金額と売掛を動かす)。2026-11-07
         "/api/regroup_lines",        # 明細の組み替え(分ける/まとめる)。2026-11-18
+        "/api/split_slip",           # 伝票分割(別のお客様へ分けて渡す)。2026-11-23
         "/api/stocktake_scan", "/api/stocktake_reset",
         "/api/stocktake_start", "/api/stocktake_close",   # 棚卸しの控え(2026-11-05)
         "/api/stocktake_snapshot", "/api/stocktake_rename", "/api/fiscal_month",  # 2026-11-16
@@ -1188,6 +1192,18 @@ class Handler(BaseHTTPRequestHandler):
                 con = connect()
                 result = db_query.stocktake_reset(con)
                 con.close()
+                return self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/split_slip":
+                # ★伝票分割(2026-11-23 店の指定)。選んだ明細を別のお客様の新しい伝票へ移す。
+                #   支払・ポイント・売掛も金額の比率で分ける。「顧客変更」は伝票まるごとのまま。
+                con = connect()
+                try:
+                    payload["operator"] = user.get("id")
+                    result = db_query.split_slip(con, payload)
+                except ValueError as e:
+                    return self._send(200, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"))
+                finally:
+                    con.close()
                 return self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
             if path == "/api/regroup_lines":
                 # ★明細の組み替え(2026-11-18 店の指定)。1点を2点に分ける/3点を2点にまとめる。

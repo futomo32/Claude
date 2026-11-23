@@ -5894,6 +5894,278 @@ def reassign_slip(con, slip_id, new_customer_id, operator=None, staff=None, reas
             "moved": moved, "points_moved": net, "points_short": short}
 
 
+def _split_by_ratio(amounts, want, total):
+    """amounts を「want / total」の比率で配り、**合計がちょうど want になる**ように返す。
+
+    ★お金(支払の内訳)はここで端数を出してはいけない。伝票の支払合計は、その伝票の
+      明細合計と必ず一致していなければならないため(1円でもずれると日報が合わなくなる)。
+      切り捨てた余りは、比率の端数が大きいものから1円ずつ配る(最大剰余法)。
+    ※ポイントは別。あちらは「切り捨てて、余りは元の伝票に残す」(店の指定・案ア)。
+    """
+    if total <= 0 or want <= 0:
+        return [0] * len(amounts)
+    base = [a * want // total for a in amounts]
+    rest = want - sum(base)
+    order = sorted(range(len(amounts)), key=lambda i: (-((amounts[i] * want) % total), i))
+    for i in order[:rest]:
+        base[i] += 1
+    return base
+
+
+def slip_split_preview(con, line_id):
+    """伝票分割の画面用: その明細が入っている会計の中身と、分割の可否を返す。"""
+    con.row_factory = sqlite3.Row
+    r = con.execute("SELECT slip_id FROM sale_lines WHERE line_id=?", (int(line_id),)).fetchone()
+    if not r:
+        raise ValueError("対象の明細が見つかりません")
+    slip_id = r["slip_id"]
+    prev = slip_reassign_preview(con, slip_id)
+    lines = []
+    for x in con.execute("""SELECT l.line_id, COALESCE(l.amount,0) amount,
+                                   COALESCE(l.free_name, p.name) name,
+                                   (SELECT COUNT(*) FROM prescriptions rx WHERE rx.sale_line_id=l.line_id) rx
+                            FROM sale_lines l LEFT JOIN products p ON p.product_key=l.product_key
+                            WHERE l.slip_id=? AND COALESCE(l.voided,0)=0
+                            ORDER BY l.line_id""", (slip_id,)):
+        lines.append({"line_id": x["line_id"], "name": x["name"], "amount": x["amount"],
+                      "has_rx": bool(x["rx"])})
+    pays = [{"method": x["method"], "amount": x["amount"]} for x in con.execute(
+        "SELECT method, amount FROM sale_payments WHERE slip_id=? ORDER BY id", (slip_id,))]
+    return {"slip_id": slip_id, "slip_no": prev["slip_no"], "sold_at": prev["sold_at"],
+            "customer_id": prev["customer_id"], "customer_name": prev["customer_name"],
+            "total": prev["total"], "lines": lines, "payments": pays,
+            "earned_points": prev["earned_points"], "used_points": prev["used_points"],
+            "receivables": prev["receivables"], "receivables_paid": prev["receivables_paid"],
+            # 領収書を出した後に分けると金額が変わるので、押す前に知らせる
+            "receipts": len(receipt_doc_history(con, slip_id))}
+
+
+def split_slip(con, p):
+    """★伝票分割(2026-11-23 店の指定)。選んだ明細を**別のお客様の新しい伝票**に移す。
+
+    店の場面: ご主人が商品A・Bをまとめて会計し、あとからBだけ奥様に付け替えたい。
+    これまでの「顧客変更」は**伝票まるごと**動く作りだったため、Bを動かすつもりで
+    押すとAも一緒に動き、「ご主人なし・奥様にA,B」になっていた(店の報告)。
+    ★「顧客変更」はそのまま(意味を変えない)。足りなかった「**会計をまたいで明細を渡す**」
+      操作をこちらに持たせる。組み替え(会計の中で分ける)との役割分担も揃う。
+
+    ★同一顧客のまま分ける使い方は店に無いとのことなので、**渡す先は必須**。
+      分割と顧客変更を1回で済ませる(2段だと「分けたまま忘れる」が起きるため)。
+
+    分け方:
+      ・支払(sale_payments) … 金額の比率で分ける。**合計は1円もずらさない**(_split_by_ratio)
+      ・ポイント … 比率で切り捨て、**余りは元の伝票に残す**(店の指定・案ア)
+      ・売掛 … 掛売ぶんが動く時だけ分ける。**入金済みなら断る**(入金記録とねじれるため)
+      ・メガネ処方箋・在庫の記録(stock_events) … その明細と一緒に動かす
+    断るケース: 取消済み / 明細を全部選んだ(それは「顧客変更」) / 同じお客様 /
+      入金済みの売掛 / 売掛が2件以上ある伝票(自動で分け方を決められない)
+    """
+    con.row_factory = sqlite3.Row
+    ids = [int(x) for x in (p.get("line_ids") or []) if str(x).strip()]
+    new_cid = str(p.get("new_customer_id") or "").strip()
+    staff = str(p.get("staff") or "").strip()
+    reason = str(p.get("reason") or "").strip()[:200]
+    operator = str(p.get("operator") or "") or None
+    if not ids:
+        raise ValueError("新しい伝票に移す明細を選んでください")
+    if not new_cid:
+        raise ValueError("渡す先のお客様を選んでください")
+    if not staff:
+        raise ValueError("操作した担当者を選んでください")
+    if not reason:
+        raise ValueError("分割の理由を入力してください")
+
+    src = list(con.execute(
+        "SELECT line_id, slip_id, product_key, COALESCE(amount,0) amount, COALESCE(voided,0) v "
+        "FROM sale_lines WHERE line_id IN (%s)" % ",".join("?" * len(ids)), ids))
+    if len(src) != len(ids):
+        raise ValueError("対象の明細が見つかりません")
+    if any(x["v"] for x in src):
+        raise ValueError("取消済みの明細は移せません")
+    slips = {x["slip_id"] for x in src}
+    if len(slips) != 1:
+        raise ValueError("同じ会計の明細どうしでないと分けられません")
+    slip_id = slips.pop()
+
+    prev = slip_reassign_preview(con, slip_id)
+    old_cid = prev["customer_id"]
+    if prev["voided"]:
+        raise ValueError("取消済みの伝票は分けられません")
+    if str(old_cid or "") == new_cid:
+        raise ValueError("同じお客様です。別のお客様を選んでください")
+    if prev["receivables_paid"]:
+        raise ValueError("この売上の売掛には入金済みの記録があるため分けられません。"
+                         "取消して正しいお客様で打ち直してください")
+    new_row = con.execute("SELECT name FROM customers WHERE customer_id=?", (new_cid,)).fetchone()
+    if not new_row:
+        raise ValueError("渡す先のお客様が見つかりません")
+    new_name = new_row["name"]
+
+    live = list(con.execute("SELECT line_id, COALESCE(amount,0) amount FROM sale_lines "
+                            "WHERE slip_id=? AND COALESCE(voided,0)=0", (slip_id,)))
+    if len(src) >= len(live):
+        raise ValueError("この会計の明細をすべて選んでいます。"
+                         "会計ごと渡す時は「顧客変更」を使ってください")
+    slip_total = sum(int(x["amount"]) for x in live)
+    moved_total = sum(int(x["amount"]) for x in src)
+    if slip_total <= 0:
+        raise ValueError("金額が0円の会計は分けられません")
+
+    # 売掛は伝票ごとに1件。2件以上あると、どちらをいくら分けるか自動で決められない
+    recs = list(con.execute("SELECT id, customer_id, balance, product_name, bought_at "
+                            "FROM receivables WHERE slip_id=? ORDER BY id", (slip_id,)))
+    if len(recs) > 1:
+        raise ValueError("この売上には売掛が2件以上あるため自動で分けられません。"
+                         "売掛管理から直してください")
+
+    moved_ids = [x["line_id"] for x in src]
+    moved_keys = [x["product_key"] for x in src if x["product_key"]]
+    pays = list(con.execute("SELECT id, method, amount FROM sale_payments WHERE slip_id=? ORDER BY id",
+                            (slip_id,)))
+    pay_amts = [int(x["amount"] or 0) for x in pays]
+    pay_moved = _split_by_ratio(pay_amts, moved_total, sum(pay_amts) or slip_total)
+    # ポイントは切り捨て、余りは元の伝票に残す(店の指定・案ア)
+    moved_earned = prev["earned_points"] * moved_total // slip_total
+    moved_used = prev["used_points"] * moved_total // slip_total
+    net = moved_earned - moved_used
+
+    def names_of(line_ids):
+        if not line_ids:
+            return None
+        got = [r[0] for r in con.execute(
+            "SELECT COALESCE(l.free_name, p.name) FROM sale_lines l "
+            "LEFT JOIN products p ON p.product_key=l.product_key "
+            "WHERE l.line_id IN (%s) ORDER BY l.line_id" % ",".join("?" * len(line_ids)), line_ids)]
+        nm = "、".join(dict.fromkeys([g for g in got if g]))
+        return (nm[:59] + "…") if len(nm) > 60 else (nm or None)
+
+    moved_names = names_of(moved_ids)
+    stay_ids = [x["line_id"] for x in live if x["line_id"] not in set(moved_ids)]
+    today = datetime.date.today().isoformat()
+    short = 0
+    with write_lock(con):
+        cur = con.execute("""INSERT INTO sales_slips(customer_id,staff_code,staff_name,store_code,sold_at,
+                                                     pay_method,credit_kind,motive,place,
+                                                     earned_points,used_points,receipt_note)
+                             SELECT ?,staff_code,staff_name,store_code,sold_at,
+                                    pay_method,credit_kind,motive,place,?,?,receipt_note
+                             FROM sales_slips WHERE slip_id=?""",
+                          (new_cid, moved_earned or None, moved_used or None, slip_id))
+        new_slip = cur.lastrowid
+        con.execute("UPDATE sales_slips SET earned_points=?, used_points=? WHERE slip_id=?",
+                    ((prev["earned_points"] - moved_earned) or None,
+                     (prev["used_points"] - moved_used) or None, slip_id))
+        con.execute("UPDATE sale_lines SET slip_id=? WHERE line_id IN (%s)" % ",".join("?" * len(moved_ids)),
+                    [new_slip] + moved_ids)
+        # 支払の内訳を分ける(動いたぶんを新しい伝票へ。元は残りに書き換える)
+        pays_out = []
+        for row, mv in zip(pays, pay_moved):
+            keep = int(row["amount"] or 0) - mv
+            if mv > 0:
+                con.execute("INSERT INTO sale_payments(slip_id,method,amount) VALUES (?,?,?)",
+                            (new_slip, row["method"], mv))
+                pays_out.append({"method": row["method"], "amount": mv})
+            if keep > 0:
+                con.execute("UPDATE sale_payments SET amount=? WHERE id=?", (keep, row["id"]))
+            else:
+                con.execute("DELETE FROM sale_payments WHERE id=?", (row["id"],))
+        # 掛売ぶんが動くなら売掛も分ける(入金済みは上で断っている)
+        kake = sum(mv for row, mv in zip(pays, pay_moved) if (row["method"] or "") == "掛売")
+        recv_moved = 0
+        if kake > 0 and recs:
+            r0 = recs[0]
+            keep = int(r0["balance"] or 0) - kake
+            con.execute("""INSERT INTO receivables(customer_id,product_name,bought_at,down_payment,
+                                                   balance,last_paid_at,slip_id)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (new_cid, moved_names, r0["bought_at"], 0, kake, None, new_slip))
+            con.execute("""INSERT INTO receivable_entries
+                             (customer_id,entry_type,entry_date,product_name,amount,paid,slip_id)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (new_cid, "掛売", r0["bought_at"], moved_names, kake, None, new_slip))
+            if keep > 0:
+                con.execute("UPDATE receivables SET balance=?, product_name=? WHERE id=?",
+                            (keep, names_of(stay_ids), r0["id"]))
+                con.execute("""UPDATE receivable_entries SET amount=?, product_name=?
+                               WHERE slip_id=? AND customer_id=? AND entry_type='掛売'""",
+                            (keep, names_of(stay_ids), slip_id, old_cid))
+            else:
+                con.execute("DELETE FROM receivables WHERE id=?", (r0["id"],))
+                con.execute("DELETE FROM receivable_entries WHERE slip_id=? AND customer_id=? "
+                            "AND entry_type='掛売'", (slip_id, old_cid))
+            recv_moved = kake
+        # 処方箋と在庫の記録は、その明細と一緒に動かす(どの会計のものか辿れるように)
+        con.execute("UPDATE prescriptions SET customer_id=? WHERE sale_line_id IN (%s)"
+                    % ",".join("?" * len(moved_ids)), [new_cid] + moved_ids)
+        if moved_keys:
+            con.execute("UPDATE stock_events SET ref_slip_id=? WHERE ref_slip_id=? AND product_key IN (%s)"
+                        % ",".join("?" * len(moved_keys)), [new_slip, slip_id] + moved_keys)
+        # ポイントの残高と履歴。★元の履歴行は書き換えず、**動いたぶんの調整行**を足す
+        #   (一部だけ動くので行を移せない。「なぜ減ったか」が履歴で説明できることが大事)
+        if net and old_cid:
+            bal = con.execute("SELECT balance FROM point_balances WHERE customer_id=?", (old_cid,)).fetchone()
+            newbal = int((bal["balance"] if bal else 0) or 0) - net
+            if newbal < 0:
+                short = -newbal
+                newbal = 0
+            con.execute("""INSERT INTO point_balances(customer_id,balance,updated_at) VALUES (?,?,?)
+                           ON CONFLICT(customer_id) DO UPDATE SET balance=excluded.balance,
+                             updated_at=excluded.updated_at""", (old_cid, newbal, today))
+            d = -net
+            con.execute("""INSERT INTO point_transactions
+                             (customer_id,tx_type,points,add_points,use_points,balance,
+                              product_name,ref_slip_id,occurred_at)
+                           VALUES (?,?,?,?,?,?,?,?,?)""",
+                        (old_cid, "伝票分割", d, d if d > 0 else None, -d if d < 0 else None, newbal,
+                         (f"伝票分割: {prev['sold_at']} の {moved_names or '明細'} を {new_name} 様へ"
+                          + (f" ※残高不足のため{short:,}ptは戻せませんでした" if short else ""))[:100],
+                         slip_id, today))
+        if moved_earned or moved_used:
+            bal = con.execute("SELECT balance FROM point_balances WHERE customer_id=?", (new_cid,)).fetchone()
+            run = int((bal["balance"] if bal else 0) or 0)
+            if moved_used:
+                run -= moved_used
+                con.execute("""INSERT INTO point_transactions(customer_id,tx_type,points,use_points,
+                                                              balance,product_name,ref_slip_id,occurred_at)
+                               VALUES (?,?,?,?,?,?,?,?)""",
+                            (new_cid, "使用", moved_used, moved_used, run,
+                             f"伝票分割: {prev['sold_at']} の {moved_names or '明細'}"[:100], new_slip, prev["sold_at"]))
+            if moved_earned:
+                run += moved_earned
+                con.execute("""INSERT INTO point_transactions(customer_id,tx_type,points,add_points,
+                                                              balance,product_name,ref_slip_id,occurred_at)
+                               VALUES (?,?,?,?,?,?,?,?)""",
+                            (new_cid, "加算", moved_earned, moved_earned, run,
+                             f"伝票分割: {prev['sold_at']} の {moved_names or '明細'}"[:100], new_slip, prev["sold_at"]))
+            con.execute("""INSERT INTO point_balances(customer_id,balance,updated_at) VALUES (?,?,?)
+                           ON CONFLICT(customer_id) DO UPDATE SET balance=excluded.balance,
+                             updated_at=excluded.updated_at""", (new_cid, run, today))
+        # 両方のお客様にメモを残す(どちらの画面を見ても経緯が分かるように)
+        detail = (f"{prev['sold_at']} の {moved_names or '明細'} ¥{moved_total:,}({len(moved_ids)}件)"
+                  f"(担当: {staff} / 操作: {operator or '不明'} / 理由: {reason})")
+        extra = f" ※元のお客様のポイント残高が{short:,}pt不足したため0で止めました。" if short else ""
+        for cid, body in ((old_cid, f"[伝票分割 {today}] {detail} を {new_name}(ID {new_cid}) へ"
+                                    f"分けて渡しました(伝票 {slip_id} → {new_slip})。{extra}"),
+                          (new_cid, f"[伝票分割 {today}] {detail} を "
+                                    f"{prev['customer_name'] or old_cid}(ID {old_cid}) から"
+                                    f"受け取りました(伝票 {new_slip})。")):
+            if not cid:
+                continue
+            try:
+                con.execute("INSERT INTO customer_memos(customer_id, body, updated_at) VALUES (?,?,?)",
+                            (cid, body, today))
+            except sqlite3.Error:
+                pass
+    return {"ok": True, "slip_id": slip_id, "new_slip_id": new_slip,
+            "from_id": old_cid, "from_name": prev["customer_name"],
+            "to_id": new_cid, "to_name": new_name,
+            "moved_total": moved_total, "stay_total": slip_total - moved_total,
+            "moved_count": len(moved_ids), "stay_count": len(stay_ids),
+            "moved_names": moved_names, "payments": pays_out,
+            "points_moved": net, "points_short": short, "receivable_moved": recv_moved,
+            "receipts": len(receipt_doc_history(con, slip_id))}
+
+
 def void_sale_line(con, line_id, operator=None, staff=None, reason=None, refund_method=None):
     """明細1行を取消(訂正/一部返品)。集計・履歴から除外し、在庫品なら在庫に戻す。
     最終正データのみ表示する方針のため、取消済み行は各画面に出さない。
