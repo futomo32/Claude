@@ -521,7 +521,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/search_options", "/api/detailed_search", "/api/stocktake_summary",
                         "/api/stocktake_batches", "/api/stocktake_stock_report", "/api/fiscal_month",
                         "/api/regroup_lines", "/api/split_slip",
-                        "/api/receipt_doc_history",
+                        "/api/receipt_doc_history", "/api/receipt_doc_lines",
                         "/api/multi_search_fields"):
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
 
@@ -600,6 +600,12 @@ class Handler(BaseHTTPRequestHandler):
                         result = db_query.stocktake_stock_report(con, q1("batch_id"))
                     elif path == "/api/search_options":
                         result = db_query.search_options(con)
+                    elif path == "/api/receipt_doc_lines":
+                        # 領収書の明細の初期値(2026-11-27)。発行はせず、会計の明細を見るだけ。
+                        # ★発行履歴に残さないので、ダイアログを開いただけでは記録されない。
+                        _d = db_query.receipt_doc_data(con, q1("slip_id"))
+                        result = {"total": _d["total"], "lines": _d["lines"],
+                                  "by_rate": _d["by_rate"]}
                     elif path == "/api/receipt_doc_history":
                         # その伝票の領収書の発行履歴(二重発行の確認用)
                         result = {"history": db_query.receipt_doc_history(con, q1("slip_id"))}
@@ -897,12 +903,15 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     doc = db_query.receipt_doc_data(con, payload.get("slip_id"),
                                                     payload.get("to_name"), payload.get("note"),
-                                                    payload.get("reissue"))
+                                                    payload.get("reissue"),
+                                                    payload.get("lines"))
                 except ValueError as e:
                     return self._send(200, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"))
                 finally:
                     con.close()
                 doc["store"] = store_info.as_dict()
+                # 明細を載せるかは画面の選択(2026-11-27)。印字側(A4・レシート)が見る
+                doc["show_lines"] = bool(payload.get("show_lines"))
                 # ★発行ボタンを押した時点で履歴に残す(店の指定 2026-09-05)。
                 #   「出していないのに出したことになる」より「出したのに残らない」方が
                 #   危険なため、A4のプレビューで取りやめた場合も残す。

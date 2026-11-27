@@ -310,8 +310,21 @@ def build_receipt_doc_bytes(r):
     buf += sj(f"但 {r['note']}\n")
     buf += sj("上記正に領収いたしました\n")
     buf += sj("\n")
-    buf += sj(_pad_line("10%対象", f"\\{r['total']:,}") + "\n")
-    buf += sj(_pad_line("(内消費税)", f"\\{r['tax']:,}") + "\n")
+    # ★明細(2026-11-27 店の指定)。画面で「明細を載せる」を選んだ時だけ入ってくる
+    if r.get("show_lines") and r.get("lines"):
+        for ln in r["lines"]:
+            mark = taxes.REDUCED_MARK if taxes.normalize_rate(ln.get("tax_rate")) == taxes.REDUCED_RATE else ""
+            buf += sj(_pad_line(f"{mark}{ln.get('name','')}", f"\\{int(ln.get('amount') or 0):,}") + "\n")
+        buf += sj("-" * RECEIPT_WIDTH + "\n")
+    # ★税率ごとに出す(2026-11-27)。それまで「10%対象」の決め打ちで、8%が混ざると
+    #   内訳だけが嘘になっていた(税額の計算自体は税率ごとで正しかった)。
+    #   適格請求書は「税率ごとに区分した合計額と適用税率」が要件。
+    by_rate = r.get("by_rate") or [{"rate": 10, "total": r["total"], "tax": r["tax"]}]
+    for b in by_rate:
+        buf += sj(_pad_line(f"{b['rate']}%対象", f"\\{b['total']:,}") + "\n")
+        buf += sj(_pad_line("  (内消費税)", f"\\{b['tax']:,}") + "\n")
+    if any(b["rate"] == taxes.REDUCED_RATE for b in by_rate):
+        buf += sj(taxes.REDUCED_NOTE + "\n")
     for method, amount in r.get("payments", []):
         label = f"{amount:,}pt" if method == "ポイント" else f"\\{amount:,}"
         buf += sj(_pad_line(f"  {method}", label) + "\n")

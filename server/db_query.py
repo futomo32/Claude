@@ -3655,9 +3655,23 @@ def save_receipt_doc(con, doc, mode=""):
     """領収書の発行を履歴に残す(★発行ボタンを押した時点で残す。店の指定 2026-09-05)。
     ★「出していないのに出したことになる」より「出したのに残らない」方が危険なため、
       A4のプレビューで印刷を取りやめた場合も残す(発行方法に「A4(押した)」と入る)。
-      二重発行の確認が目的なので、疑わしいものは残す側に倒している。"""
+      二重発行の確認が目的なので、疑わしいものは残す側に倒している。
+
+    ★印字した明細も残す(2026-11-27)。それまで lines_json は "[]" で空だった。
+      明細を画面で**書き換えられる**ようにしたので、残さないと「何と書いて渡したか」が
+      後から確かめられない(高額の領収書では実際に聞かれる。店控と同じ内容が記録に
+      残っている状態にしておく)。発行履歴の一覧からも中身が見える。"""
     _ensure_documents_table(con)
     seq = receipt_doc_count(con, doc.get("slip_id")) + 1
+    # ★印字した時だけ残す。載せなかった明細まで記録すると「何を書いて渡したか」が
+    #   かえって分からなくなる(紙は但し書き1行なのに履歴には明細がある、という食い違い)
+    try:
+        lines_json = json.dumps(
+            [{"name": x.get("name"), "amount": int(x.get("amount") or 0),
+              "tax_rate": x.get("tax_rate")} for x in (doc.get("lines") or [])],
+            ensure_ascii=False) if doc.get("show_lines") else "[]"
+    except (TypeError, ValueError):
+        lines_json = "[]"
     cur = con.cursor()
     cur.execute("""INSERT INTO issued_documents
                    (doc_type,issued_at,to_name,keisho,total,tax,lines_json,
@@ -3665,7 +3679,7 @@ def save_receipt_doc(con, doc, mode=""):
                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (RECEIPT_DOC_TYPE, doc.get("issued_at") or datetime.date.today().isoformat(),
                  doc.get("to_name"), "様", int(doc.get("total") or 0), int(doc.get("tax") or 0),
-                 "[]", str(doc.get("slip_id")), doc.get("note"), mode or "", seq))
+                 lines_json, str(doc.get("slip_id")), doc.get("note"), mode or "", seq))
     con.commit()
     return {"id": cur.lastrowid, "seq": seq}
 
@@ -3694,7 +3708,12 @@ def list_documents(con, limit=100):
     except (TypeError, ValueError):
         limit = 100
     out = []
-    for r in con.execute("""SELECT id,doc_type,issued_at,to_name,keisho,total,tax,lines_json
+    # ★領収書も同じ表に入っている。伝票番号・何回目・発行方法も返す(2026-11-27)。
+    #   画面は種別を「請求書 / それ以外=見積書」の**2択**で出しており、
+    #   領収書が「見積書」と表示され、「呼び出す」で見積書として開けてしまっていた。
+    #   種別を3つに分けて出せるよう、判別に要る列をここで渡す。
+    for r in con.execute("""SELECT id,doc_type,issued_at,to_name,keisho,total,tax,lines_json,
+                                   slip_id,note,issue_mode,seq
                             FROM issued_documents ORDER BY id DESC LIMIT ?""", (limit,)):
         try:
             lines = json.loads(r["lines_json"] or "[]")
@@ -3702,7 +3721,9 @@ def list_documents(con, limit=100):
             lines = []
         out.append({"id": r["id"], "doc_type": r["doc_type"], "issued_at": r["issued_at"],
                     "to_name": r["to_name"], "keisho": r["keisho"], "total": r["total"],
-                    "tax": r["tax"], "lines": lines})
+                    "tax": r["tax"], "lines": lines,
+                    "slip_id": r["slip_id"], "note": r["note"],
+                    "issue_mode": r["issue_mode"], "seq": r["seq"]})
     return out
 
 
@@ -5533,11 +5554,21 @@ STAMP_CASH_METHODS = ("現金", "銀行振込", "振込")
 STAMP_THRESHOLD = 50000
 
 
-def receipt_doc_data(con, slip_id, to_name=None, note=None, reissue=False):
+def receipt_doc_data(con, slip_id, to_name=None, note=None, reissue=False, lines=None):
     """領収書用のデータを伝票から組み立てる(レシートプリンタ版・A4版で共用)。
 
     印紙の要否を支払方法から自動判定する(貼り忘れ・貼りすぎを防ぐ)。
     宛名は未指定なら顧客名、顧客が無ければ「上様」。但し書きは未指定なら「お品代として」。
+
+    ★明細(2026-11-27 店の指定)。「項目が複数書かれた領収書がほしい」場面用。
+      lines を渡すとその内容を印字する(画面で品名を書き換えられるようにするため)。
+      渡さなければ、その会計の明細をそのまま入れて返す(画面はこれを初期値にする)。
+      ★**合計は領収金額と1円も違ってはいけない**——領収書は「このお金を受け取りました」
+        という証明なので、中の明細を足して金額が合わないと、もらった側の経理で必ず止まる。
+        品名の書き方は自由、合計だけは動かせない、という線引きにしている。
+    ★税率ごとの内訳も返す(2026-11-27)。それまで画面もレシートも「10%対象」の
+      **決め打ち**で、8%の明細が混ざると内訳だけが嘘になっていた(税額の計算自体は
+      税率ごとで正しかった)。適格請求書は「税率ごとに区分した合計額と適用税率」が要件。
     """
     con.row_factory = sqlite3.Row
     s = con.execute("""SELECT s.slip_id, s.sold_at, s.customer_id, s.voided, c.name cname
@@ -5563,6 +5594,36 @@ def receipt_doc_data(con, slip_id, to_name=None, note=None, reissue=False):
         """SELECT amount, tax_rate FROM sale_lines
            WHERE slip_id=? AND COALESCE(voided,0)=0""", (s["slip_id"],))]
     tax = taxes.total_tax(tax_rows)
+    by_rate = [{"rate": r, "total": v["total"], "tax": v["tax"]}
+               for r, v in taxes.split_by_rate(tax_rows).items()]
+
+    # 明細。渡されていればそれを使い(画面で書き換えられる)、無ければ会計の明細を入れる
+    if lines is None:
+        out_lines = [{"name": r["nm"] or "(品名なし)", "amount": int(r["amount"] or 0),
+                      "tax_rate": taxes.normalize_rate(r["tax_rate"])}
+                     for r in con.execute(
+                         """SELECT COALESCE(l.free_name, p.name) nm, l.amount, l.tax_rate
+                            FROM sale_lines l LEFT JOIN products p ON p.product_key = l.product_key
+                            WHERE l.slip_id=? AND COALESCE(l.voided,0)=0 ORDER BY l.line_id""",
+                         (s["slip_id"],))]
+    else:
+        out_lines = []
+        for x in lines:
+            nm = str(x.get("name") or "").strip()
+            try:
+                amt = int(str(x.get("amount") or 0).replace(",", "").strip())
+            except (TypeError, ValueError):
+                raise ValueError("明細の金額は数字で入力してください")
+            if not nm:
+                raise ValueError("明細の品名を入れてください")
+            if amt < 0:
+                raise ValueError("明細の金額は0以上で入れてください")
+            out_lines.append({"name": nm, "amount": amt,
+                              "tax_rate": taxes.normalize_rate(x.get("tax_rate"))})
+        got = sum(x["amount"] for x in out_lines)
+        if out_lines and got != total:
+            raise ValueError(f"明細の合計が領収金額と合いません（明細 ¥{got:,} / 領収金額 ¥{total:,}）。"
+                             "領収書は受け取った金額の証明なので、合計は変えられません")
 
     name = str(to_name or "").strip() or (s["cname"] or "").strip() or "上様"
     # ★何回目の発行かはDBで数える(画面の覚えだとブラウザを閉じた時・別のPCの時に分からない)
@@ -5571,7 +5632,8 @@ def receipt_doc_data(con, slip_id, to_name=None, note=None, reissue=False):
             "past_issues": past,
             "sold_at": s["sold_at"], "to_name": name,
             "note": str(note or "").strip() or "お品代として",
-            "total": total, "tax": tax, "payments": payments,
+            "total": total, "tax": tax, "by_rate": by_rate, "lines": out_lines,
+            "payments": payments,
             "cash_amount": cash_amount, "stamp_required": stamp_required,
             "credit_methods": credit_methods, "reissue": bool(reissue) or bool(past)}
 
