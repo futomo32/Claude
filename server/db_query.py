@@ -2161,6 +2161,8 @@ def slip_lines(con, frm, to, staff="", supplier="", store=""):
       **番号なしの明細(電池交換・修理など台帳に無いもの)は、仕入先を指定すると出ない**。
       商品に紐づいていない売上に「仕入先」は存在しないため(黙って混ぜない)。
     ★店舗(2026-10-05)は伝票の店舗コードで絞る。並べ替え用に伝票番号も返す。
+    ★仕入先は**列としても返す**(2026-11-29 店の指定)。絞り込みには前から使っていたのに
+      結果に出ていなかった(絞れるのに見えない状態だった)。
     """
     con.row_factory = sqlite3.Row
     args = [str(frm), str(to)]
@@ -2179,7 +2181,8 @@ def slip_lines(con, frm, to, staff="", supplier="", store=""):
     for r in con.execute(f"""
         SELECT s.slip_id, s.slip_no, s.sold_at, s.customer_id cid, c.name cname,
                COALESCE(l.free_name, p.name) item, l.amount, s.pay_method, s.credit_kind, s.staff_name,
-               p.is_glasses ig, p.category cat, s.place place, p.cost_price cost
+               p.is_glasses ig, p.category cat, s.place place, p.cost_price cost,
+               p.supplier supplier
         FROM sale_lines l JOIN sales_slips s ON l.slip_id = s.slip_id
         LEFT JOIN products p ON l.product_key = p.product_key
         LEFT JOIN customers c ON c.customer_id = s.customer_id
@@ -2196,6 +2199,10 @@ def slip_lines(con, frm, to, staff="", supplier="", store=""):
                     # (番号なしの売上)と、原価が未入力の受託品は空になる。
                     # ★パート権限には app.py がこの値を落とす(サーバー側で強制)
                     "cost": r["cost"],
+                    # ★仕入先(2026-11-29 店の指定)。絞り込みには前から使っていたが、
+                    #   列として出していなかった。番号なしの明細(修理・電池交換など
+                    #   台帳に無いもの)は商品が無いので空になる。受託品はメーカー名が入る
+                    "supplier": r["supplier"],
                     "kind4": sale_kind4(r["ig"], r["cat"], r["place"])})
     # 返品行: 取消した日が期間内の明細をマイナスで出す(当日訂正は出さない)。
     # 売上行と同じ形＋ret/noteを持ち、日付順に混ぜて返す
@@ -2203,7 +2210,8 @@ def slip_lines(con, frm, to, staff="", supplier="", store=""):
         SELECT substr(l.voided_at,1,10) vdate, s.slip_id, s.slip_no, s.customer_id cid, c.name cname,
                COALESCE(l.free_name, p.name) item, l.amount,
                l.refund_method rm, s.pay_method, s.credit_kind, s.sold_at orig,
-               l.voided_staff vstaff, p.is_glasses ig, p.category cat, s.place place, p.cost_price cost
+               l.voided_staff vstaff, p.is_glasses ig, p.category cat, s.place place, p.cost_price cost,
+               p.supplier supplier
         FROM sale_lines l JOIN sales_slips s ON l.slip_id = s.slip_id
         LEFT JOIN products p ON l.product_key = p.product_key
         LEFT JOIN customers c ON c.customer_id = s.customer_id
@@ -2220,6 +2228,7 @@ def slip_lines(con, frm, to, staff="", supplier="", store=""):
                     # 返品行は金額がマイナスなので、下代もマイナスでそろえる
                     # (Excelで縦に足した時に、売上と返品が正しく相殺されるように)
                     "cost": (-int(r["cost"]) if r["cost"] not in (None, "") else None),
+                    "supplier": r["supplier"],
                     "note": f"{r['orig']}購入分の返品",
                     "kind4": sale_kind4(r["ig"], r["cat"], r["place"])})
     out.sort(key=lambda x: x["date"])
