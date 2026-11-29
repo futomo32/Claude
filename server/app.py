@@ -1074,6 +1074,18 @@ class Handler(BaseHTTPRequestHandler):
                 result = db_query.adjust_points(con, payload, operator=user.get("name") or "")
                 con.close()
                 return self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/point_transfer":
+                # ★ポイントを別のお客様に移す(2026-11-29 店の指定)。引く・足すを必ずセットで。
+                #   手動修正と同じくパートも使える。誰が操作したかを履歴に残す。
+                con = connect()
+                try:
+                    result = db_query.transfer_points(con, payload,
+                                                      operator=user.get("name") or "")
+                except ValueError as e:
+                    return self._send(200, json.dumps({"error": str(e)}, ensure_ascii=False).encode("utf-8"))
+                finally:
+                    con.close()
+                return self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
             if path == "/api/sale_line_update":
                 con = connect()
                 result = db_query.update_sale_line(con, payload)

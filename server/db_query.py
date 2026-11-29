@@ -1387,13 +1387,29 @@ CARD_STATE_NAVI = "N"
 CARD_STATE_DECLINED = "X"   # お客様が「要らない」とおっしゃった(次回から聞かない)
 
 
+# ★トキワ自身が作るポイント履歴の区分(2026-11-29)。
+#   「宝飾ナビ時代のカードをお持ちのはず(N)」の判定から外すために使う。下のコメント参照。
+TOKIWA_POINT_TX = ("手動修正", "返品調整", "顧客変更", "伝票分割", "金額訂正",
+                   "支払訂正", "ポイント移動")
+
+
 def card_state_map(con):
     """{顧客ID: "T"/"N"/"X"} を返す。どれでもない人は入れない(通信量を抑えるため)。
     ★優先順は T > N > X。カードを持っているなら「不要」より「持っている」が大事で、
-      書いた事実(T)は推測(N)より確か。"""
+      書いた事実(T)は推測(N)より確か。
+
+    ★「N(宝飾ナビ時代のカードをお持ちのはず)」の根拠は**取り込んだポイント履歴がある**こと。
+      ところが判定が「伝票に紐づかない履歴があるか」だけだったため、
+      **トキワで手動修正を1回しただけで N になっていた**(2026-11-29 に気づいて修正)。
+      カードを作ったことのないお客様に「お持ちのはず、まず伺ってください」と出てしまい、
+      「お作りしましょうか?」の案内も「不要」の記録も出なくなっていた。
+      → トキワ自身が書いた区分(手動修正・ポイント移動など)は根拠から外す。
+    """
     out = {}
-    for r in con.execute("SELECT DISTINCT customer_id FROM point_transactions "
-                         "WHERE ref_slip_id IS NULL"):
+    for r in con.execute(
+            "SELECT DISTINCT customer_id FROM point_transactions "
+            "WHERE ref_slip_id IS NULL AND COALESCE(tx_type,'') NOT IN (%s)"
+            % ",".join("?" * len(TOKIWA_POINT_TX)), TOKIWA_POINT_TX):
         out[str(r[0])] = CARD_STATE_NAVI
     for r in con.execute("SELECT customer_id FROM customers "
                          "WHERE COALESCE(card_declined_at,'')<>''"):
@@ -3510,6 +3526,84 @@ def adjust_points(con, p, operator=""):
                     (cid, newbal, today))
     return {"customer_id": cid, "balance": newbal, "delta": delta,
             "occurred_at": today, "reason": reason, "operator": operator}
+
+
+def transfer_points(con, p, operator=""):
+    """★ポイントを別のお客様に移す(2026-11-29 店の指定)。
+
+    店の場面: 息子さんと母様がそれぞれメガネを購入し、**息子さんが全額お支払い**。
+    処方箋の関係でレジは別々に打つ(運用はこのままでよい)が、
+    **ポイントは全部 息子さんに付けてほしい**と言われた。
+
+    それまでは「母様の画面で手動修正(−)」「息子さんの画面で手動修正(＋)」の**2回打ち**
+    しか手が無く、次の事故が起こりえた:
+      ・**片方だけやって終わる**(引いたのに足し忘れ＝ポイントが消える)
+      ・数字を打ち間違えて**合計が合わなくなる**
+      ・**移した先のカードの書き換えを忘れる**(券面だけ古い数字が残る)
+    → 引く・足すを**1回の操作で必ずセットにする**。合計は動かない。
+
+    ★カードは磁気に顧客IDしか入っておらず、**券面に刷った数字**が残高の見た目になる。
+      移したら**両方のお客様のカードを書き換える必要がある**ので、戻り値で知らせる
+      (2026-09に「6,534ptのカードが0ptで刷り直された」事故があり、券面の数字と
+       台帳の食い違いは店頭で必ず混乱する)。
+    ★ランクは買上累計の金額で決まるので、ポイントを移しても**両方のランクは動かない**。
+    ★パート権限でも使える(手動修正と同じ扱い)。代わりにログインユーザーを履歴に残す。
+    """
+    con.row_factory = sqlite3.Row
+    frm = str(p.get("from_id") or "").strip()
+    to = str(p.get("to_id") or "").strip()
+    staff = str(p.get("staff") or "").strip()
+    reason = str(p.get("reason") or "").strip()[:200]
+    if not frm or not to:
+        raise ValueError("移す元と移す先のお客様を選んでください")
+    if frm == to:
+        raise ValueError("同じお客様です。別のお客様を選んでください")
+    try:
+        pts = int(str(p.get("points") or 0).replace(",", "").replace("+", "").strip())
+    except (TypeError, ValueError):
+        raise ValueError("移すポイントを数字で入力してください")
+    if pts <= 0:
+        raise ValueError("移すポイントは1以上で入力してください")
+    if not staff:
+        raise ValueError("操作した担当者を選んでください")
+    if not reason:
+        raise ValueError("移す理由を入力してください")
+    names = {}
+    for cid in (frm, to):
+        r = con.execute("SELECT name FROM customers WHERE customer_id=?", (cid,)).fetchone()
+        if not r:
+            raise ValueError("お客様が見つかりません(ID %s)" % cid)
+        names[cid] = r["name"] or cid
+    today = datetime.date.today().isoformat()
+    with write_lock(con):      # 2つの残高を同時に動かすので必ず排他する
+        def bal_of(cid):
+            r = con.execute("SELECT balance FROM point_balances WHERE customer_id=?", (cid,)).fetchone()
+            return int((r[0] if r else 0) or 0)
+        from_bal, to_bal = bal_of(frm), bal_of(to)
+        if from_bal < pts:
+            raise ValueError(f"{names[frm]} 様のポイントが足りません"
+                             f"（残高 {from_bal:,}pt / 移す {pts:,}pt）")
+        new_from, new_to = from_bal - pts, to_bal + pts
+        tail = f"(操作: {operator})" if operator else ""
+        for cid, newbal, use_p, add_p, body in (
+                (frm, new_from, pts, None,
+                 f"ポイント移動: {names[to]}(ID {to}) 様へ {pts:,}pt / {reason}{tail}"),
+                (to, new_to, None, pts,
+                 f"ポイント移動: {names[frm]}(ID {frm}) 様から {pts:,}pt / {reason}{tail}")):
+            con.execute("""INSERT INTO point_transactions
+                             (customer_id,tx_type,points,add_points,use_points,balance,
+                              product_name,occurred_at)
+                           VALUES (?,?,?,?,?,?,?,?)""",
+                        (cid, "ポイント移動", pts, add_p, use_p, newbal, body[:200], today))
+            con.execute("""INSERT INTO point_balances(customer_id,balance,updated_at) VALUES (?,?,?)
+                           ON CONFLICT(customer_id) DO UPDATE SET balance=excluded.balance,
+                             updated_at=excluded.updated_at""", (cid, newbal, today))
+    cards = card_state_map(con)
+    return {"ok": True, "points": pts,
+            "from_id": frm, "from_name": names[frm], "from_balance": new_from,
+            "to_id": to, "to_name": names[to], "to_balance": new_to,
+            "from_card": cards.get(frm, ""), "to_card": cards.get(to, ""),
+            "occurred_at": today, "staff": staff, "reason": reason, "operator": operator}
 
 
 # 顧客ランクの既定基準(B-5)。宝飾ナビの合計金額ランク(1が最上位)に準拠。
