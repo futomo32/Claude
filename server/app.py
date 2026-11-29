@@ -521,6 +521,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/search_options", "/api/detailed_search", "/api/stocktake_summary",
                         "/api/stocktake_batches", "/api/stocktake_stock_report", "/api/fiscal_month",
                         "/api/regroup_lines", "/api/split_slip", "/api/slip_payments",
+                        "/api/amend_preview",
                         "/api/receipt_doc_history", "/api/receipt_doc_lines",
                         "/api/multi_search_fields"):
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
@@ -587,6 +588,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif path == "/api/regroup_lines":
                         # 組み替えの画面用: その会計の明細を返す(まとめたい行を選べるように)
                         result = db_query.slip_lines_for_regroup(con, q1("line_id"))
+                    elif path == "/api/amend_preview":
+                        # 金額を訂正する画面の下調べ(売掛残高・使ったポイント)。2026-11-29
+                        result = db_query.line_amend_preview(con, q1("line_id"))
                     elif path == "/api/slip_payments":
                         # 支払方法の訂正の画面用: その会計の支払内訳と、選べる支払方法。2026-11-29
                         result = db_query.slip_payments_preview(con, q1("slip_id"))

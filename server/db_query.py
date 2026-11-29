@@ -6503,6 +6503,15 @@ def correct_sale_line_amount(con, line_id, new_amount, operator=None, staff=None
         elif recv:                       # 増額: 売掛がある会計なら、その売掛を増やす
             con.execute("UPDATE receivables SET balance=balance+? WHERE id=?", (-diff, recv[0]["id"]))
             applied = diff               # マイナス(増えた分)
+        else:
+            # ★増額なのに売掛が無い＝増えたぶんをどう受け取ったかが決められない
+            #   (2026-11-29 に気づいて止めた)。それまでは黙って通していたため、
+            #   **明細は¥120,000・支払の内訳は¥100,000**という伝票ができ、
+            #   日報の「売上」と「支払方法別の内訳」が合わなくなっていた。
+            raise ValueError(
+                f"増えたぶん ¥{-diff:,} をどう受け取ったかが決められません"
+                "（この会計には売掛がありません）。"
+                "「取消」してから正しい金額で打ち直してください")
         con.execute("UPDATE sale_lines SET amount=? WHERE line_id=?", (new_amount, line_id))
         # ★支払の内訳も合わせる(2026-11-29 動作確認で見つけた不具合)。
         #   それまで sale_payments を直しておらず、金額を訂正しても支払内訳は元の金額の
@@ -6522,6 +6531,31 @@ def correct_sale_line_amount(con, line_id, new_amount, operator=None, staff=None
             "corrected_at": now,
             "corrected_staff": staff, "reason": reason, "points": pts,
             "same_day": str(now)[:10] == str(r["sold_at"] or "")[:10]}
+
+
+def line_amend_preview(con, line_id):
+    """★金額を訂正する画面の下調べ(2026-11-29 店の報告)。
+
+    それまで画面は「→ ¥15,300 減ります(**売掛の残高から引きます**)」と**決め打ち**で出しており、
+    ポイント払いの会計でも「売掛から引く」と書かれていた(実際はポイントで返る)。
+    押す前に**実際の返し方**を出せるよう、その会計の売掛残高と使ったポイントを返す。
+    """
+    con.row_factory = sqlite3.Row
+    r = con.execute("""SELECT l.line_id, l.slip_id, COALESCE(l.amount,0) amount,
+                              COALESCE(l.voided,0) voided, s.sold_at,
+                              COALESCE(s.used_points,0) used_points
+                       FROM sale_lines l JOIN sales_slips s ON s.slip_id=l.slip_id
+                       WHERE l.line_id=?""", (int(line_id),)).fetchone()
+    if not r:
+        raise ValueError("対象の明細が見つかりません")
+    recv = int(con.execute("SELECT COALESCE(SUM(balance),0) FROM receivables WHERE slip_id=?",
+                           (r["slip_id"],)).fetchone()[0] or 0)
+    pays = [{"method": x["method"], "amount": int(x["amount"] or 0)} for x in con.execute(
+        "SELECT method, amount FROM sale_payments WHERE slip_id=? ORDER BY id", (r["slip_id"],))]
+    return {"line_id": r["line_id"], "slip_id": r["slip_id"], "amount": r["amount"],
+            "voided": bool(r["voided"]), "sold_at": r["sold_at"],
+            "receivable_total": recv, "used_points": int(r["used_points"] or 0),
+            "payments": pays}
 
 
 def _apply_payment_delta(con, slip_id, deltas):
