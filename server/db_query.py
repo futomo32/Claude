@@ -225,6 +225,20 @@ def ensure_schema(con):
         after_json   TEXT,   -- 組み替え後
         total        INTEGER
     )""")
+    # ★支払方法の訂正(2026-11-29 店の指定)。「現金で受け取ったのにクレジットで打った」等。
+    #   それまで支払方法を後から直す手が無く、取消して打ち直すしかなかった。
+    #   合計は変えないので売上・日報の金額は動かず、内訳だけが正しくなる。
+    con.execute("""CREATE TABLE IF NOT EXISTS slip_payment_corrections (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        slip_id      INTEGER,
+        corrected_at TEXT NOT NULL,
+        corrected_by TEXT,
+        corrected_staff TEXT,
+        reason       TEXT,
+        before_json  TEXT,   -- 元の支払内訳
+        after_json   TEXT,   -- 直したあと
+        total        INTEGER
+    )""")
     # ★棚卸しの「控え」(2026-11-05 店の指定)。棚卸しを始めた瞬間の在庫を丸ごと写し取る。
     #   それまでは分母が**今この瞬間の在庫**だったため、営業しながら何日もかけると
     #     ・確認済みの商品が売れると**進捗が巻き戻る**
@@ -402,6 +416,8 @@ def ensure_schema(con):
         #   「取消」ではないので**日報の返品行・返金の内訳には出さない**。
         #   合計は残った行で保たれているため、返品のマイナスを立てると二重に減る。
         ("sale_lines", "void_kind", "TEXT"),
+        # 金額の訂正で、差額のうちポイントで返した分(2026-11-29)
+        ("sale_line_corrections", "point_applied", "INTEGER"),
     ]
     changed = False
     for table, col, decl in adds:
@@ -2083,6 +2099,30 @@ def payment_totals(con, frm, to=None):
             continue  # 内訳がある伝票は二重計上しない
         k = pay_fallback(r["pm"], r["ck"])
         totals[k] = totals.get(k, 0) + int(r["t"] or 0)
+    # ★金額の訂正(2026-11-29 動作確認で見つけた不具合の修正)。
+    #   支払内訳は sale_payments をそのまま足しているので、金額を訂正すると
+    #   **売った日の内訳が訂正後の金額になってしまう**(日をまたいだ訂正でも)。
+    #   日報の決まりは「売った日は変えず、訂正した日に差額を出す」なので、
+    #   daily_sales と同じように売った日へ差額を**戻し**、訂正した日へ**出す**。
+    for r in con.execute(f"""
+        SELECT s.pay_method pm, s.credit_kind ck, s.sold_at,
+               substr(cr.corrected_at,1,10) cdate,
+               COALESCE(cr.old_amount,0) oldv, COALESCE(cr.new_amount,0) newv
+        FROM sale_line_corrections cr
+        JOIN sale_lines l ON l.line_id = cr.line_id
+        JOIN sales_slips s ON s.slip_id = l.slip_id
+        WHERE substr(cr.corrected_at,1,10) <> s.sold_at AND NOT {same_day_slip}
+              AND (s.sold_at >= ? AND s.sold_at <= ?
+                   OR substr(cr.corrected_at,1,10) >= ? AND substr(cr.corrected_at,1,10) <= ?)
+        """, (str(frm), str(to), str(frm), str(to))):
+        d = int(r["newv"]) - int(r["oldv"])      # 減額ならマイナス
+        if not d:
+            continue
+        k = pay_fallback(r["pm"], r["ck"])
+        if str(frm) <= str(r["sold_at"]) <= str(to):
+            totals[k] = totals.get(k, 0) - d     # 売った日は訂正前の金額に戻す
+        if str(frm) <= str(r["cdate"]) <= str(to):
+            totals[k] = totals.get(k, 0) + d     # 訂正した日に差額を出す
     # 返金: 取消した日が期間内の明細をマイナス計上(当日訂正の伝票は上で除外済みなので触らない)
     for r in con.execute(f"""
         SELECT l.refund_method rm, s.pay_method pm, s.credit_kind ck, COALESCE(SUM(l.amount),0) t
@@ -5801,6 +5841,8 @@ def _reverse_points_for_void(con, slip_id, voided_amount, reason):
 # 返金方法の選択肢。取消時に選ぶ(基本は「現金は現金・カードはカード・ポイントはポイント」
 # だが、カードの返金期限切れ等で現金返金になるケースがあるため固定にしない。2026-08-06)。
 REFUND_METHODS = ("現金", "クレジット", "銀行振込", "ポイント", "その他")
+# レジで選べる支払方法(画面の選択肢と同じ並び)。支払方法の訂正で受け取る値を縛る
+PAY_METHODS = ("現金", "クレジット", "PayPay", "商品券", "掛売", "分割", "ポイント")
 
 
 def _void_record(operator, staff, reason, refund_method=None):
@@ -6287,9 +6329,15 @@ def correct_sale_line_amount(con, line_id, new_amount, operator=None, staff=None
       ・ポイント・買上累計を差額ぶん調整する
       ・**元の金額・担当者・理由を必ず記録に残す**(電子帳簿保存法。取消と同じ)
 
+    ★差額の吸収は「売掛 → ポイント」の順(2026-11-29 店の指定で追加)。
+      店の場面:「割引金額で入力すべきところを定価のまま決済した。支払いはお客様のポイント」。
+      それまでは**現金を返す時と同じ扱いで断っていた**が、**ポイントで返すなら現金は
+      1円も動かない**ので断る理由が無かった。使ったポイントを上限に差額を返す。
+      これで取消の記録をお客様の購入履歴に残さずに直せる(この機能を作った狙いそのもの)。
+
     断る場合(どれも「取消して打ち直す」が正しい場面):
       ・取消済みの明細
-      ・**売掛で吸収しきれない**(＝お客様にお金を返す必要がある)
+      ・**売掛でもポイントでも吸収しきれない**(＝お客様に現金を返す必要がある)
         ★返金が絡む訂正は、返金方法・現金締め・ドロワーの扱いが取消と同じになるので、
           取消の仕組みをそのまま使う方が確実。中途半端に真似ると現金が合わなくなる。
       ・金額が変わらない / 負の金額
@@ -6328,18 +6376,27 @@ def correct_sale_line_amount(con, line_id, new_amount, operator=None, staff=None
         recv = con.execute("""SELECT id, COALESCE(balance,0) bal FROM receivables
                               WHERE slip_id=? ORDER BY id""", (slip_id,)).fetchall()
         recv_total = sum(int(x["bal"] or 0) for x in recv)
-        if diff > 0 and recv_total < diff:
-            # ★売掛で吸収できない＝返金が要る。返金は取消の仕組みに任せる(現金締めの
-            #   扱いが取消と同じでないと、その日の現金が合わなくなるため)
+        # ★差額は「売掛 → ポイント」の順に吸収する(2026-11-29)
+        used_pt = int(con.execute("SELECT COALESCE(used_points,0) FROM sales_slips WHERE slip_id=?",
+                                  (slip_id,)).fetchone()[0] or 0)
+        recv_apply = min(diff, recv_total) if diff > 0 else 0
+        pt_apply = min(diff - recv_apply, used_pt) if diff > 0 else 0
+        rest = diff - recv_apply - pt_apply if diff > 0 else 0
+        if rest > 0:
+            # ★売掛でもポイントでも吸収できない＝現金を返す必要がある。返金は取消の
+            #   仕組みに任せる(現金締めの扱いが取消と同じでないと、その日の現金が合わない)
             raise ValueError(
-                f"この訂正にはお客様への返金 ¥{diff - recv_total:,} が必要です。"
-                "返金がある場合は「取消」してから正しい金額で打ち直してください"
+                f"この訂正にはお客様への返金 ¥{rest:,} が必要です。"
+                + (f"（売掛から ¥{recv_apply:,}、ポイントで ¥{pt_apply:,} は引けますが足りません）"
+                   if (recv_apply or pt_apply) else "")
+                + "返金がある場合は「取消」してから正しい金額で打ち直してください"
                 "（返金方法を選べて、その日の現金締めにも正しく反映されます）")
         # ★ポイントは**金額を書き換える前**に調整する。按分の分母に元の会計金額を使うため
-        pts = _reverse_points_for_void(con, slip_id, diff, "金額の訂正: " + reason) if diff > 0 else None
+        pts = _points_for_amount_correction(con, slip_id, diff, pt_apply,
+                                            "金額の訂正: " + reason) if diff > 0 else None
         applied = 0
         if diff > 0:                     # 減額: 古い売掛から順に引く
-            left = diff
+            left = recv_apply
             for x in recv:
                 if left <= 0:
                     break
@@ -6353,16 +6410,297 @@ def correct_sale_line_amount(con, line_id, new_amount, operator=None, staff=None
             con.execute("UPDATE receivables SET balance=balance+? WHERE id=?", (-diff, recv[0]["id"]))
             applied = diff               # マイナス(増えた分)
         con.execute("UPDATE sale_lines SET amount=? WHERE line_id=?", (new_amount, line_id))
+        # ★支払の内訳も合わせる(2026-11-29 動作確認で見つけた不具合)。
+        #   それまで sale_payments を直しておらず、金額を訂正しても支払内訳は元の金額の
+        #   ままだった。そのため**日報の「売上」と「支払方法別の内訳」が食い違っていた**
+        #   (¥100,000の掛売を¥80,000に訂正しても、内訳は掛売¥100,000のまま)。
+        #   伝票の支払合計は明細合計と必ず一致していなければならない。
+        #   applied は減額なら正・増額なら負なので、掛売はそのぶん逆に動かす
+        _apply_payment_delta(con, slip_id, {"掛売": -applied, "ポイント": -pt_apply})
         con.execute("""INSERT INTO sale_line_corrections
                          (line_id,slip_id,old_amount,new_amount,corrected_at,corrected_by,
-                          corrected_staff,reason,recv_applied)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                          corrected_staff,reason,recv_applied,point_applied)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (line_id, slip_id, old, new_amount, now,
-                     str(operator or "") or None, staff, reason, applied))
+                     str(operator or "") or None, staff, reason, applied, pt_apply))
     return {"line_id": line_id, "slip_id": slip_id, "old_amount": old, "new_amount": new_amount,
-            "diff": diff, "receivable_applied": applied, "corrected_at": now,
+            "diff": diff, "receivable_applied": applied, "point_applied": pt_apply,
+            "corrected_at": now,
             "corrected_staff": staff, "reason": reason, "points": pts,
             "same_day": str(now)[:10] == str(r["sold_at"] or "")[:10]}
+
+
+def _apply_payment_delta(con, slip_id, deltas):
+    """伝票の支払内訳を増減させる。deltas = {"掛売": -20000, "ポイント": -5000} 等。
+
+    ★伝票の支払合計は、その伝票の明細合計と必ず一致していなければならない
+      (1円でもずれると日報の「売上」と「支払方法別の内訳」が食い違う)。
+      金額の訂正・支払方法の訂正から呼ぶ。
+    """
+    for method, d in (deltas or {}).items():
+        d = int(d or 0)
+        if not d:
+            continue
+        row = con.execute("SELECT id, amount FROM sale_payments WHERE slip_id=? AND method=? "
+                          "ORDER BY id", (slip_id, method)).fetchone()
+        if row:
+            left = int(row["amount"] or 0) + d
+            if left > 0:
+                con.execute("UPDATE sale_payments SET amount=? WHERE id=?", (left, row["id"]))
+            else:
+                con.execute("DELETE FROM sale_payments WHERE id=?", (row["id"],))
+        elif d > 0:
+            con.execute("INSERT INTO sale_payments(slip_id,method,amount) VALUES (?,?,?)",
+                        (slip_id, method, d))
+
+
+def _points_for_amount_correction(con, slip_id, diff, refund_pt, reason):
+    """★金額を訂正した時のポイント調整(2026-11-29)。取消の按分とは分けて考える。
+
+      付与pt … **減った金額の割合で取り消す**(売った金額が減ったぶんは付けない)
+      使用pt … **返金に充てた分だけ戻す**(按分ではない。払いすぎたぶんを返すため)
+
+    ★取消(_reverse_points_for_void)は「商品の一部を返した」ので使用ptも按分で戻すが、
+      金額の訂正は「値段が違っていた」なので、差額ぶんをそのまま返すのが正しい。
+      ここを按分にすると、例えば2万pt使って10万円の会計を8万円に直した時に
+      4千ptしか戻らず、お客様が1万6千円ぶん損をする。
+    ★伝票の付与/使用ptも減らす(後からこの伝票を分割・取消した時に二重に動かさないため)。
+    """
+    s = con.execute("""SELECT customer_id, COALESCE(earned_points,0), COALESCE(used_points,0)
+                       FROM sales_slips WHERE slip_id=?""", (int(slip_id),)).fetchone()
+    if not s:
+        return None
+    cid, earned, used = str(s[0] or ""), int(s[1] or 0), int(s[2] or 0)
+    if not cid:
+        return None
+    orig = int(con.execute("SELECT COALESCE(SUM(amount),0) FROM sale_lines WHERE slip_id=?",
+                           (int(slip_id),)).fetchone()[0] or 0)
+    ratio = min(1.0, max(0.0, int(diff or 0) / orig)) if orig > 0 else 0.0
+    earned_rev = int(round(earned * ratio))
+    used_res = min(int(refund_pt or 0), used)
+    if earned_rev == 0 and used_res == 0:
+        return None
+    bal_row = con.execute("SELECT balance FROM point_balances WHERE customer_id=?", (cid,)).fetchone()
+    bal = int(bal_row[0] or 0) if bal_row else 0
+    delta = used_res - earned_rev
+    newbal = max(0, bal + delta)          # 0未満にしない(残高不足の判定が分かりにくくなる)
+    applied = newbal - bal
+    today = datetime.date.today().isoformat()
+    con.execute("""INSERT INTO point_transactions
+                     (customer_id,tx_type,points,add_points,use_points,balance,product_name,
+                      ref_slip_id,occurred_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (cid, "金額訂正", abs(applied),
+                 applied if applied > 0 else None, -applied if applied < 0 else None,
+                 newbal, f"金額訂正: {reason}"[:100], int(slip_id), today))
+    con.execute("""INSERT INTO point_balances(customer_id,balance,updated_at) VALUES (?,?,?)
+                   ON CONFLICT(customer_id) DO UPDATE SET balance=excluded.balance,
+                     updated_at=excluded.updated_at""", (cid, newbal, today))
+    con.execute("UPDATE sales_slips SET earned_points=?, used_points=? WHERE slip_id=?",
+                ((earned - earned_rev) or None, (used - used_res) or None, int(slip_id)))
+    return {"earned_reversed": earned_rev, "used_restored": used_res,
+            "delta": applied, "balance": newbal, "clamped": applied != delta}
+
+
+def slip_payments_preview(con, slip_id):
+    """支払方法の訂正の画面用: その会計の支払内訳と、直せるかどうかを返す。"""
+    con.row_factory = sqlite3.Row
+    prev = slip_reassign_preview(con, slip_id)
+    pays = [{"method": r["method"], "amount": int(r["amount"] or 0)} for r in con.execute(
+        "SELECT method, amount FROM sale_payments WHERE slip_id=? ORDER BY id", (int(slip_id),))]
+    rec = con.execute("""SELECT COUNT(*) n, SUM(CASE WHEN COALESCE(last_paid_at,'')<>'' THEN 1 ELSE 0 END) paid
+                         FROM receivables WHERE slip_id=?""", (int(slip_id),)).fetchone()
+    bal = con.execute("SELECT balance FROM point_balances WHERE customer_id=?",
+                      (prev["customer_id"],)).fetchone() if prev["customer_id"] else None
+    return {"slip_id": prev["slip_id"], "sold_at": prev["sold_at"], "total": prev["total"],
+            "customer_id": prev["customer_id"], "customer_name": prev["customer_name"],
+            "voided": prev["voided"], "payments": pays, "methods": PAY_METHODS,
+            "used_points": prev["used_points"], "point_balance": int((bal[0] if bal else 0) or 0),
+            "receivables": int(rec["n"] or 0), "receivables_paid": int(rec["paid"] or 0)}
+
+
+def correct_slip_payments(con, p):
+    """★支払方法の訂正(2026-11-29 店の指定)。「現金で受け取ったのにクレジットで打った」等。
+
+    それまで支払方法を後から直す手が無く、**取消して打ち直す**しかなかった。
+    取消はお客様の購入履歴に記録が残り、レジも打ち直すので、打ち間違いには重すぎた。
+
+    ★歯止めは金額の訂正・組み替え・伝票分割と同じ:**合計は1円も変えられない**。
+      合計が動かないので**売上・日報の金額・ポイントの付与・買上累計は一切動かない**。
+      変わるのは「どの方法で受け取ったか」の内訳だけ。金額そのものが違う時は
+      「金額を訂正」、売った中身が違う時は「明細を組み替え」。役割を分けている。
+
+    ★締めた日の扱いについて(ほかの訂正と考え方が違う点):
+      金額の訂正は「あとで実際にお金が動いた」ので、売った日は変えず訂正した日に差額を出す。
+      支払方法の訂正は**お金は動いていない**。その日に受け取った方法が最初から違って
+      記録されていただけなので、**売った日の内訳をその場で直す**のが正しい姿になる。
+      **その日の売上合計は変わらない**ので、税理士と決めた「締めた日の日報は後から
+      変えない」(＝売上金額を変えない)には触れない。画面でもそう伝える。
+
+    掛売・ポイントが絡む時だけ、残高が動くので追加の決まりを置く:
+      ・掛売 … 増減に合わせて売掛を作る/消す/増減する。**入金済みなら断る**
+        (入金の記録とねじれるため。取消して打ち直す)
+      ・ポイント … 増減ぶんを残高から引く/戻す。**残高が足りなければ断る**
+    """
+    con.row_factory = sqlite3.Row
+    slip_id = int(p.get("slip_id") or 0)
+    staff = str(p.get("staff") or "").strip()
+    reason = str(p.get("reason") or "").strip()[:200]
+    if not slip_id:
+        raise ValueError("対象の会計が指定されていません")
+    if not staff:
+        raise ValueError("訂正した担当者を選んでください")
+    if not reason:
+        raise ValueError("訂正の理由を入力してください")
+    prev = slip_reassign_preview(con, slip_id)
+    if prev["voided"]:
+        raise ValueError("取消済みの伝票は訂正できません")
+    total = int(prev["total"] or 0)
+    if total <= 0:
+        raise ValueError("金額が0円の会計は訂正できません")
+
+    before = [{"method": r["method"], "amount": int(r["amount"] or 0)} for r in con.execute(
+        "SELECT method, amount FROM sale_payments WHERE slip_id=? ORDER BY id", (slip_id,))]
+    after = []
+    for x in (p.get("payments") or []):
+        m = str(x.get("method") or "").strip()
+        try:
+            a = int(str(x.get("amount") or 0).replace(",", "").strip())
+        except (TypeError, ValueError):
+            raise ValueError("金額は数字で入力してください")
+        if a <= 0:
+            continue
+        if m not in PAY_METHODS:
+            raise ValueError(f"支払方法「{m}」は選べません")
+        after.append({"method": m, "amount": a})
+    if not after:
+        raise ValueError("支払方法を1つ以上入れてください")
+    got = sum(x["amount"] for x in after)
+    if got != total:
+        raise ValueError(f"支払の合計が会計の金額と合いません（支払 ¥{got:,} / 会計 ¥{total:,}）。"
+                         "金額そのものを直す時は「金額を訂正」を使ってください")
+    def by_method(rows):
+        d = {}
+        for x in rows:
+            d[x["method"]] = d.get(x["method"], 0) + int(x["amount"] or 0)
+        return d
+    b, a = by_method(before), by_method(after)
+    if b == a:
+        raise ValueError("支払方法が変わっていません")
+
+    # 掛売の増減。入金済みなら触らせない(入金の記録とねじれるため)
+    d_kake = a.get("掛売", 0) - b.get("掛売", 0)
+    recs = list(con.execute("SELECT id, COALESCE(balance,0) bal, product_name, bought_at, last_paid_at "
+                            "FROM receivables WHERE slip_id=? ORDER BY id", (slip_id,)))
+    if d_kake and any((x["last_paid_at"] or "") for x in recs):
+        raise ValueError("この売上の売掛には入金済みの記録があるため、掛売の金額は訂正できません。"
+                         "取消して打ち直してください")
+    if d_kake < 0 and sum(int(x["bal"] or 0) for x in recs) < -d_kake:
+        raise ValueError("売掛の残高が足りないため掛売を減らせません（すでに消し込まれています）。"
+                         "取消して打ち直してください")
+    # ポイントの増減。足りなければ断る
+    cid = prev["customer_id"]
+    d_pt = a.get("ポイント", 0) - b.get("ポイント", 0)
+    bal_row = con.execute("SELECT balance FROM point_balances WHERE customer_id=?",
+                          (cid,)).fetchone() if cid else None
+    bal = int((bal_row[0] if bal_row else 0) or 0)
+    if d_pt > 0:
+        if not cid:
+            raise ValueError("お客様が紐づいていない会計では、ポイント払いに訂正できません")
+        if bal < d_pt:
+            raise ValueError(f"ポイントが足りません（必要 {d_pt:,}pt / 残高 {bal:,}pt）")
+
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    today = datetime.date.today().isoformat()
+    with write_lock(con):
+        con.execute("DELETE FROM sale_payments WHERE slip_id=?", (slip_id,))
+        for x in after:
+            con.execute("INSERT INTO sale_payments(slip_id,method,amount) VALUES (?,?,?)",
+                        (slip_id, x["method"], x["amount"]))
+        # 売掛を合わせる
+        if d_kake > 0:
+            if recs:
+                con.execute("UPDATE receivables SET balance=balance+? WHERE id=?", (d_kake, recs[0]["id"]))
+                con.execute("""UPDATE receivable_entries SET amount=COALESCE(amount,0)+?
+                               WHERE slip_id=? AND entry_type='掛売'""", (d_kake, slip_id))
+            else:
+                nm = con.execute("""SELECT GROUP_CONCAT(COALESCE(l.free_name,pr.name),'、')
+                                    FROM sale_lines l LEFT JOIN products pr ON pr.product_key=l.product_key
+                                    WHERE l.slip_id=? AND COALESCE(l.voided,0)=0""",
+                                 (slip_id,)).fetchone()[0]
+                con.execute("""INSERT INTO receivables(customer_id,product_name,bought_at,down_payment,
+                                                       balance,last_paid_at,slip_id)
+                               VALUES (?,?,?,?,?,?,?)""",
+                            (cid, nm, prev["sold_at"], 0, d_kake, None, slip_id))
+                con.execute("""INSERT INTO receivable_entries
+                                 (customer_id,entry_type,entry_date,product_name,amount,paid,slip_id)
+                               VALUES (?,?,?,?,?,?,?)""",
+                            (cid, "掛売", prev["sold_at"], nm, d_kake, None, slip_id))
+        elif d_kake < 0:
+            left = -d_kake
+            for x in recs:
+                if left <= 0:
+                    break
+                take = min(left, int(x["bal"] or 0))
+                newbal = int(x["bal"] or 0) - take
+                if newbal > 0:
+                    con.execute("UPDATE receivables SET balance=? WHERE id=?", (newbal, x["id"]))
+                else:
+                    con.execute("DELETE FROM receivables WHERE id=?", (x["id"],))
+                left -= take
+            if not con.execute("SELECT 1 FROM receivables WHERE slip_id=?", (slip_id,)).fetchone():
+                con.execute("DELETE FROM receivable_entries WHERE slip_id=? AND entry_type='掛売'",
+                            (slip_id,))
+        # ★ポイントを使う会計に変わったら、付与した分を取り消す(2026-11-29)。
+        #   店の決まり(宝飾ナビと同じ運用・設定 point_use_no_grant)で
+        #   「ポイントを使った会計には付与しない」ことになっているため、
+        #   直したあとも付与が残っていると、もらえないはずのポイントが残ってしまう。
+        #   ★逆(ポイントをやめた)は自動で付け直さない——会計時の倍率(2倍デー等)が
+        #     残っていないので、勝手に計算すると違う数を付けかねない。画面で知らせる。
+        earned_rev = 0
+        if cid and point_settings(con)["point_use_no_grant"] \
+                and a.get("ポイント", 0) > 0 and b.get("ポイント", 0) == 0:
+            earned_rev = int(prev["earned_points"] or 0)
+        grant_note = bool(cid and b.get("ポイント", 0) > 0 and a.get("ポイント", 0) == 0
+                          and point_settings(con)["point_use_no_grant"])
+        # ポイントを合わせる(増=使ったので引く / 減=使わなかったので戻す)。
+        # 残高への増減は「使った分」＋「取り消す付与分」を1件にまとめて記録する
+        if (d_pt or earned_rev) and cid:
+            drop = d_pt + earned_rev          # 残高から引く合計(マイナスなら戻る)
+            newbal = max(0, bal - drop)
+            con.execute("""INSERT INTO point_balances(customer_id,balance,updated_at) VALUES (?,?,?)
+                           ON CONFLICT(customer_id) DO UPDATE SET balance=excluded.balance,
+                             updated_at=excluded.updated_at""", (cid, newbal, today))
+            con.execute("""INSERT INTO point_transactions
+                             (customer_id,tx_type,points,add_points,use_points,balance,
+                              product_name,ref_slip_id,occurred_at)
+                           VALUES (?,?,?,?,?,?,?,?,?)""",
+                        (cid, "支払訂正", abs(drop),
+                         -drop if drop < 0 else None, drop if drop > 0 else None, newbal,
+                         (f"支払方法の訂正: {reason}"
+                          + (f"（ポイントを使う会計になったため付与{earned_rev:,}ptを取消）"
+                             if earned_rev else ""))[:100], slip_id, today))
+            con.execute("UPDATE sales_slips SET used_points=?, earned_points=? WHERE slip_id=?",
+                        ((int(prev["used_points"] or 0) + d_pt) or None,
+                         (int(prev["earned_points"] or 0) - earned_rev) or None, slip_id))
+        # 伝票の見出しの支払方法も合わせる(レシート・一覧の表示に使っている)
+        con.execute("UPDATE sales_slips SET pay_method=? WHERE slip_id=?",
+                    (after[0]["method"] if len(after) == 1 else "併用", slip_id))
+        con.execute("""INSERT INTO slip_payment_corrections
+                         (slip_id,corrected_at,corrected_by,corrected_staff,reason,
+                          before_json,after_json,total)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (slip_id, now, str(p.get("operator") or "") or None, staff, reason,
+                     json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False),
+                     total))
+    return {"ok": True, "slip_id": slip_id, "total": total,
+            "before": before, "after": after,
+            "receivable_delta": d_kake, "point_delta": d_pt,
+            "earned_reversed": earned_rev,
+            # ポイントをやめた会計は、付与を自動で付け直さない(会計時の倍率が残っていないため)
+            "grant_note": grant_note,
+            "corrected_at": now, "corrected_staff": staff, "reason": reason,
+            "same_day": str(now)[:10] == str(prev["sold_at"] or "")[:10]}
 
 
 def slip_lines_for_regroup(con, line_id):
