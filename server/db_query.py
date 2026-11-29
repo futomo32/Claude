@@ -3757,7 +3757,14 @@ def _ensure_documents_table(con):
                      ("issue_mode", "TEXT"),     # 発行方法(レシート / A4)
                      ("seq", "INTEGER")):        # その伝票で何回目の発行か(1=初回)
         if col not in have:
-            con.execute(f"ALTER TABLE issued_documents ADD COLUMN {col} {typ}")
+            # ★同時に2つの通信が走ると、両方とも「列が無い」と見て足しに行き、
+            #   後の方が「duplicate column name」で落ちる(2026-11-29 動作確認で発生)。
+            #   店内共有で2台が同時に開いた時にも起きる。ensure_schema と同じく、
+            #   足せなかった時は黙って流す(欲しい列は結局そこにある)。
+            try:
+                con.execute(f"ALTER TABLE issued_documents ADD COLUMN {col} {typ}")
+            except sqlite3.Error:
+                pass
 
 
 RECEIPT_DOC_TYPE = "領収書"
