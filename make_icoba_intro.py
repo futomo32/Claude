@@ -19,14 +19,14 @@ def dark_to_alpha(img):
     rgba[..., 3] = (alpha * 255).astype(np.uint8)
     return Image.fromarray(rgba, "RGBA")
 
-LS = 1.45
+LS = 1.8
 word = dark_to_alpha(src.crop((645, 40, 1360, 312)))
 key = dark_to_alpha(src.crop((1370, 40, 1570, 312)))
 word = word.resize((int(word.width * LS), int(word.height * LS)), Image.LANCZOS)
 key = key.resize((int(key.width * LS), int(key.height * LS)), Image.LANCZOS)
 total_w = word.width + int(10 * LS) + key.width
 LX = (W - total_w) // 2
-LY = 150
+LY = 120
 WORD_POS = (LX, LY)
 KEY_POS = (LX + word.width + int(10 * LS), LY)
 
@@ -67,7 +67,7 @@ for _ in range(22):  # over gems
                          sz=random.uniform(0.35, 0.8), img=STAR_W))
 for _ in range(9):  # around logo
     sparkles.append(dict(x=random.uniform(LX - 40, LX + total_w + 40),
-                         y=random.choice([random.uniform(LY - 30, LY + 30), random.uniform(LY + 330, LY + 400)]),
+                         y=random.choice([random.uniform(LY - 30, LY + 30), random.uniform(LY + 450, LY + 520)]),
                          t0=random.uniform(2.2, 8.8), dur=random.uniform(0.7, 1.2),
                          sz=random.uniform(0.3, 0.6), img=STAR_G))
 
@@ -165,16 +165,6 @@ for f in range(N):
         dy = -40 * (1 - ease_out_cubic(p))
         fr.alpha_composite(canvas, (int(KEY_POS[0] + pivot[0] - key.width), int(KEY_POS[1] + pivot[1] - key.height + dy)))
 
-    # tagline
-    p = prog(t, 4.3, 1.0)
-    if p > 0:
-        e = ease_out_cubic(p)
-        fr.alpha_composite(with_alpha(TAG, e), ((W - TAG.width) // 2, int(TAGY + 20 * (1 - e))))
-        lw = int(220 * e)
-        d = ImageDraw.Draw(fr)
-        ly = TAGY + 82
-        d.line([(W // 2 - lw, ly), (W // 2 + lw, ly)], fill=(200, 170, 100, 255), width=2)
-
     # sparkles
     for sp in sparkles:
         p = (t - sp["t0"]) / sp["dur"]
@@ -223,7 +213,6 @@ for m in (60, 64, 67, 72, 76):  # logo chord
 bell(1.9, midi(91), 0.08, 2.5)  # key
 for i, m in enumerate((84, 88, 91, 96)):  # shine
     bell(3.3 + i * 0.07, midi(m), 0.06, 2.2)
-bell(4.35, midi(79), 0.07, 1.2)
 # soft pad
 pad_env = np.clip(tt / 1.5, 0, 1) * np.clip((DUR - tt) / 1.5, 0, 1)
 for m in (48, 55, 60, 64):
