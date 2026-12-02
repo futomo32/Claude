@@ -3764,7 +3764,8 @@ def _ensure_documents_table(con):
     for col, typ in (("slip_id", "INTEGER"),     # どの会計の領収書か
                      ("note", "TEXT"),           # 但し書き
                      ("issue_mode", "TEXT"),     # 発行方法(レシート / A4)
-                     ("seq", "INTEGER")):        # その伝票で何回目の発行か(1=初回)
+                     ("seq", "INTEGER"),         # その伝票で何回目の発行か(1=初回)
+                     ("due_date", "TEXT")):      # 請求書のお支払期限(2026-12-02)
         if col not in have:
             # ★同時に2つの通信が走ると、両方とも「列が無い」と見て足しに行き、
             #   後の方が「duplicate column name」で落ちる(2026-11-29 動作確認で発生)。
@@ -3839,12 +3840,14 @@ def save_document(con, p):
     _ensure_documents_table(con)
     lines = p.get("lines") or []
     cur = con.cursor()
-    cur.execute("""INSERT INTO issued_documents(doc_type,issued_at,to_name,keisho,total,tax,lines_json)
-                   VALUES (?,?,?,?,?,?,?)""",
+    # ★請求書は「いつまでの約束で渡したか」も残す(2026-12-02)。入金をお願いする時の根拠。
+    cur.execute("""INSERT INTO issued_documents(doc_type,issued_at,to_name,keisho,total,tax,lines_json,due_date)
+                   VALUES (?,?,?,?,?,?,?,?)""",
                 (p.get("doc_type"), p.get("issued_at") or datetime.date.today().isoformat(),
                  p.get("to_name"), p.get("keisho"),
                  int(p.get("total") or 0), int(p.get("tax") or 0),
-                 json.dumps(lines, ensure_ascii=False)))
+                 json.dumps(lines, ensure_ascii=False),
+                 (p.get("due_date") or None)))
     con.commit()
     return {"id": cur.lastrowid}
 
@@ -3863,7 +3866,7 @@ def list_documents(con, limit=100):
     #   領収書が「見積書」と表示され、「呼び出す」で見積書として開けてしまっていた。
     #   種別を3つに分けて出せるよう、判別に要る列をここで渡す。
     for r in con.execute("""SELECT id,doc_type,issued_at,to_name,keisho,total,tax,lines_json,
-                                   slip_id,note,issue_mode,seq
+                                   slip_id,note,issue_mode,seq,due_date
                             FROM issued_documents ORDER BY id DESC LIMIT ?""", (limit,)):
         try:
             lines = json.loads(r["lines_json"] or "[]")
@@ -3873,7 +3876,8 @@ def list_documents(con, limit=100):
                     "to_name": r["to_name"], "keisho": r["keisho"], "total": r["total"],
                     "tax": r["tax"], "lines": lines,
                     "slip_id": r["slip_id"], "note": r["note"],
-                    "issue_mode": r["issue_mode"], "seq": r["seq"]})
+                    "issue_mode": r["issue_mode"], "seq": r["seq"],
+                    "due_date": r["due_date"]})
     return out
 
 
