@@ -8,6 +8,8 @@
 | 📚 中学5教科マスター | `https://futomo32.github.io/Claude/english/` | `english/` |
 | ✨ プロンプトメーカー | `https://futomo32.github.io/Claude/prompt/` | `prompt/` |
 
+ほかに、Google Apps Script で動く **ヤナセ 休み希望（GAS版）** のコードを `yasumi-gas/` に置いています（GitHub Pagesでは動きません。使い方は `yasumi-gas/README.md`）。
+
 > **GitHub Pages の設定**: Settings → Pages で **Branch: `main` / フォルダ: `/(root)`** を選んでください。
 > この設定ひとつで、上の3つのURLが同時に配信されます。
 > （直下に勤怠アプリの `index.html` があるため、配布済みのルートURLはそのまま使えます）

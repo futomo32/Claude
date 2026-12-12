@@ -1,0 +1,7 @@
+.clasp.json
+.clasprc.json
+node_modules/
+test/out/
+# 実データ（スタッフ名・休み希望）は公開リポジトリに入れない。Dropboxの GAS版/ に置く
+data/
+src/Seed.gs
