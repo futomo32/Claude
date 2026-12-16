@@ -523,6 +523,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/regroup_lines", "/api/split_slip", "/api/slip_payments",
                         "/api/amend_preview",
                         "/api/receipt_doc_history", "/api/receipt_doc_lines",
+                        "/api/name_print",   # お名前が機器で刷れるか(2026-12-16)
                         "/api/multi_search_fields"):
                 qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
 
@@ -635,6 +636,11 @@ class Handler(BaseHTTPRequestHandler):
                                   # 画面はこれを受け取って列を作る(対で持たないため)
                                   "payColumns": db_query.PAY_COLUMNS,
                                   "payColumnOf": db_query.PAY_COLUMN_OF}
+                    elif path == "/api/name_print":
+                        # ★お名前が機器(カード券面・レシート)でどう刷られるか。
+                        #   判定は**機器に送るのと同じ関数**(devices)で行う。
+                        #   name で聞く(領収書の宛名は手入力なので、顧客IDでは足りない)
+                        result = db_query.name_print_check(con, q1("name"))
                     elif path == "/api/documents":
                         result = {"documents": db_query.list_documents(con, q1("limit", "100"))}
                     else:  # /api/slip_lines

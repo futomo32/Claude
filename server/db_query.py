@@ -1490,6 +1490,13 @@ def slip_pay_texts(con, where_sql="", args=()):
     return out
 
 
+def name_print_check(con, name):
+    """お名前が機器(カード券面・レシート)でどう刷られるかを返す。
+    ★レジ画面の赤い札・領収書の宛名欄・カードのダイアログが、どれも**同じ答え**を
+      見るようにするための窓口。画面側に変換表を持たせると必ずズレる。"""
+    return devices.name_print_info(name, point_settings(con)["device_kanji_mode"])
+
+
 def customer_detail(con, cid):
     """1顧客ぶんの重い明細(売上/処方箋/処方箋候補/ポイント履歴/アプローチ)を返す。
     顧客詳細を開いた時にだけ呼ぶ(遅延取得)。UIの D.sales[id] 等と同じ形状。"""
