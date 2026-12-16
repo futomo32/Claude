@@ -5,6 +5,9 @@ UIの描画コードを変えずに済むよう、埋め込み版と同じ配列
 import contextlib, hashlib, json, re, secrets, sqlite3, datetime, unicodedata
 
 import taxes   # 消費税の計算。★税率と税額の出し方はここ1か所。画面側(TAXブロック)と対で持つ
+# 機器に送る漢字の変換(﨑→? の件。2026-12-16)。**機器に送るのと同じ関数**で
+# 「お名前がどう刷られるか」を判定するために読む。送信そのものは行わない。
+import devices
 
 
 @contextlib.contextmanager
@@ -1642,7 +1645,15 @@ def customer_detail(con, cid):
            FROM receivable_entries WHERE customer_id = ?
            ORDER BY entry_date DESC, id DESC""", (cid,))]
 
+    # ★お名前が機器(カード券面・レシート)でどう刷られるかを返す(2026-12-16 店の指定)。
+    #   「﨑山」が「?山」と刷られていた件。画面の印と、カード書き込み前の予告に使う。
+    #   ★判定はサーバー側(CP932で表せるかを実際に試す)。画面に表を持たせると、
+    #     機器に送る本物の変換とズレて「画面は大丈夫と言ったのに紙が違う」になるため。
+    nm_row = cur.execute("SELECT name FROM customers WHERE customer_id=?", (cid,)).fetchone()
+    card_name = devices.name_print_info(nm_row[0] if nm_row else "",
+                                        point_settings(con)["device_kanji_mode"])
     return {"sales": sales, "salesVoided": sales_voided, "rx": rx, "rxCandidates": rx_candidates,
+            "cardName": card_name,
             "pointTx": point_tx, "approach": approach, "memos": memos, "extra": extra,
             "points": int(bal_row[0] or 0) if bal_row else None,
             "urikake": urikake, "urikakeHist": urikake_hist}
@@ -3196,6 +3207,10 @@ POINT_SETTING_DEFAULTS = {
     "card_message": "",   # 券面のフリーメッセージ(最大2行・全角22文字。空=印字なし)
     "receipt_message": "",  # レシート下部メッセージ(最大4行。空=印字なし)
     "receipt_thanks": "お買上げありがとうございます",  # レシートの感謝の一文(1行。空=印字なし)
+    # ★機器に送る漢字の扱い(2026-12-16)。"auto"=CP932で旧字もそのまま送る(既定)。
+    #   "jis"=機器のフォントに旧字が無い場合の逃げ道で、﨑→崎 のように常用の字へ置き換える。
+    #   実機でカードを1枚刷ってみて﨑が出なければ "jis" にする。詳細は devices.py。
+    "device_kanji_mode": "auto",
 }
 
 
@@ -3245,6 +3260,8 @@ def save_point_settings(con, p):
         "card_message": msg,
         "receipt_message": rmsg,
         "receipt_thanks": thanks,
+        # 知らない値が来たら既定の auto に寄せる(黙って壊さない)
+        "device_kanji_mode": "jis" if str(p.get("device_kanji_mode", cur["device_kanji_mode"])) == "jis" else "auto",
     }
     for k, v in vals.items():
         _set_setting(con, k, str(v))
@@ -5689,6 +5706,7 @@ def receipt_data(con, slip_id, deposit=None):
         deposit = None  # 不正な預り額は印字しない
     return {"slip_id": s["slip_id"], "sold_at": s["sold_at"], "staff": shorten_staff(s["staff_name"]),
             "customer": s["cname"], "lines": lines, "payments": payments, "total": total,
+            "kanji_mode": point_settings(con)["device_kanji_mode"],
             # 税率ごとの内訳 {10: {"total":, "tax":}, 8: {...}}。レシートはこれを見て刷る
             "tax_breakdown": taxes.split_by_rate(tax_lines),
             "tax": taxes.total_tax(tax_lines),
@@ -5784,6 +5802,7 @@ def receipt_doc_data(con, slip_id, to_name=None, note=None, reissue=False, lines
     past = receipt_doc_history(con, s["slip_id"])
     return {"slip_id": s["slip_id"], "issued_at": datetime.date.today().isoformat(),
             "past_issues": past,
+            "kanji_mode": point_settings(con)["device_kanji_mode"],
             "sold_at": s["sold_at"], "to_name": name,
             "note": str(note or "").strip() or "お品代として",
             "total": total, "tax": tax, "by_rate": by_rate, "lines": out_lines,
@@ -5840,6 +5859,7 @@ def void_receipt_data(con, line_id=None, slip_id=None):
                           (str(s["customer_id"]),)).fetchone()
         point_balance = int(bal[0] or 0) if bal else None
     return {"kind": kind, "slip_id": int(slip_id), "sold_at": s["sold_at"] if s else "",
+            "kanji_mode": point_settings(con)["device_kanji_mode"],
             "customer": (s["cname"] if s else "") or "", "staff": shorten_staff(s["staff_name"] if s else ""),
             # ★2026-09-02: 返品も税率別に(元の売上と同じ税率で戻す)。3つ目が税率
             "lines": [(r["nm"] or "お品物", int(r["amount"] or 0),
@@ -5882,7 +5902,8 @@ def card_face_data(con, customer_id):
         exp = d.replace(year=d.year + years, day=28)
     return {"name": row[0] or "", "issued": None, "expiry": exp.strftime("%Y.%m.%d"),
             "points": int(bal[0] or 0) if bal else 0,
-            "message": ps.get("card_message") or ""}
+            "message": ps.get("card_message") or "",
+            "kanji_mode": ps.get("device_kanji_mode") or "auto"}
 
 
 def shorten_staff(name):

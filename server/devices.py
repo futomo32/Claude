@@ -162,11 +162,94 @@ def _logo_raster():
         return None
 
 
+# ── 機器に送る漢字の変換(2026-12-16 店の報告で判明) ──────────────────
+# 店の報告:「﨑山様のカードが『?山 美登里 様』と印字される」。
+# 原因はここだった。機器へ送る時に **shift_jis** へ変換していたが、「﨑」(立つ崎)は
+# shift_jis(JIS X 0208)に無く、errors="replace" が黙って「?」に差し替えて送っていた。
+# カードは送られたとおり「?」を刷っていただけで、DBの名前は正しい。
+#
+# 直し方は2段構え:
+#   1) **CP932**(Windows版のShift-JIS)に変える。﨑・髙・栁・濵・德・瀨・曻 などが通る
+#   2) それでも表せない字(ほとんどが Unicode のサロゲート = JIS第3・第4水準)は
+#      **常用の字に置き換える**。「?山」より「崎山」のほうがお客様に失礼がないため(店の指定)
+#
+# ★機器のフォントに旧字が無い場合の逃げ道として KANJI_MODE="jis" を用意してある。
+#   実機でカードを1枚刷ってみて﨑が出なければ、設定画面で「常用漢字に置き換える」を選ぶ。
+#   (設定 device_kanji_mode。各 build_* に dict の "kanji_mode" で渡ってくる)
+
+# CP932 にも無い字 → 常用の字。人名で実際に出てくるものだけを入れる
+DEVICE_KANJI_FALLBACK = {
+    "\U00020BB7": "吉",   # 𠮷 つちよし
+    "\U0002363A": "橋",   # 𣘺
+    "\U0002123D": "土",   # 𡈽
+    "\U0002000B": "丈",   # 𠀋
+    "\U0002550E": "崎",   # 𥔎
+    "\U000265A0": "崎",   # 𦖠 ではなく異体の崎(見つかれば崎へ)
+    "\U00026C29": "瀬",   # 𦰩系の異体
+    "\U0002A6B2": "亀",   # 𪚲
+}
+
+# CP932 にはあるが、機器のフォントに無いかもしれない旧字・異体字 → 常用の字。
+# KANJI_MODE="jis"(実機で出ないと分かった時)だけ使う。
+DEVICE_KANJI_VARIANT = {
+    "﨑": "崎", "髙": "高", "栁": "柳", "濵": "濱", "德": "徳", "瀨": "瀬",
+    "曻": "昇", "靏": "鶴", "﨤": "返", "彅": "薙", "舘": "館", "嶋": "島",
+    "冨": "富", "寬": "寛", "祐": "祐", "琢": "琢", "逸": "逸",
+}
+
+
+def device_text(text, kanji_mode="auto"):
+    """機器に**実際に印字される**文字列を返す(置き換えが起きた後の姿)。
+    画面の予告(「崎山 美登里 と印字されます」)もこの関数の結果をそのまま使う。
+    ★ここと device_bytes が食い違うと「画面の予告と紙が違う」になるので、
+      必ずこの関数で姿を決めてから、その文字列をバイト列にする。"""
+    enc = "shift_jis" if kanji_mode == "jis" else "cp932"
+    out = []
+    for ch in str(text or ""):
+        if kanji_mode == "jis" and ch in DEVICE_KANJI_VARIANT:
+            ch = DEVICE_KANJI_VARIANT[ch]
+        try:
+            ch.encode(enc)
+            out.append(ch)
+            continue
+        except UnicodeEncodeError:
+            pass
+        alt = DEVICE_KANJI_FALLBACK.get(ch) or DEVICE_KANJI_VARIANT.get(ch)
+        if alt:
+            try:
+                alt.encode(enc)
+                out.append(alt)
+                continue
+            except UnicodeEncodeError:
+                pass
+        out.append("?")        # どうしても表せない字。ここまで来ることは稀
+    return "".join(out)
+
+
+def device_bytes(text, kanji_mode="auto"):
+    """機器へ送るバイト列。印字される姿(device_text)をそのまま符号化する。"""
+    enc = "shift_jis" if kanji_mode == "jis" else "cp932"
+    return device_text(text, kanji_mode).encode(enc, "replace")
+
+
+def name_print_info(name, kanji_mode="auto"):
+    """お名前が機器でどう印字されるかを調べる。画面の予告・カルテの印に使う。
+    返り値: {"text": 刷られる姿, "changed": 変わるなら True, "pairs": [(元, 後), ...]}"""
+    src = str(name or "")
+    out = device_text(src, kanji_mode)
+    pairs = []
+    if len(src) == len(out):      # 1文字→1文字の置き換えなので位置で対応が取れる
+        pairs = [(a, b) for a, b in zip(src, out) if a != b]
+    return {"text": out, "changed": out != src, "pairs": pairs}
+
+
 def build_receipt_bytes(r):
     """レシートのESC/POSバイト列を組み立てる。r = db_query.receipt_data() の dict。
     漢字はShift-JIS(FS C 1)・FS &/FS . で漢字モード切替(実測2026-07-12)。"""
+    _km = r.get("kanji_mode") or "auto"
+
     def sj(text):
-        return text.encode("shift_jis", "replace")
+        return device_bytes(text, _km)
 
     buf = bytearray()
     buf += ESC + b"@"            # 初期化
@@ -282,8 +365,10 @@ def build_receipt_doc_bytes(r):
     貼付欄またはクレジット利用の注記を印字する(貼り忘れ・貼りすぎの防止)。
     登録番号と税率区分も入れており、適格簡易請求書としても使える。
     """
+    _km = r.get("kanji_mode") or "auto"
+
     def sj(text):
-        return text.encode("shift_jis", "replace")
+        return device_bytes(text, _km)
 
     buf = bytearray()
     buf += ESC + b"@"
@@ -358,8 +443,10 @@ def build_void_receipt_bytes(r):
     返品は現金が出ていく取引なので、お客様控と店控(受領サイン欄つき)の2枚を出す。
     取消日時・担当者・理由も印字し、紙の上でも「誰がなぜ返品したか」を追えるようにする。
     """
+    _km = r.get("kanji_mode") or "auto"
+
     def sj(text):
-        return text.encode("shift_jis", "replace")
+        return device_bytes(text, _km)
 
     def one(kind, sign=False):
         buf = bytearray()
@@ -880,7 +967,8 @@ def _card_issue(customer_id, face, timeout=60.0):
                         "customer_id": cid, "written": CARD_PREFIX + cid}
             for c in build_card_face_cmds(face.get("name") or "", face.get("issued"),
                                           face.get("expiry"), face.get("points"),
-                                          face.get("message") or ""):
+                                          face.get("message") or "",
+                                          face.get("kanji_mode") or "auto"):
                 st = dev.set_print_text(c)
                 if st != 0x20:
                     _eject_safe(dev)
@@ -926,7 +1014,7 @@ def _cmd(x, y, payload: bytes):
     return f"{FACE_DIR},{x},{y},".encode("ascii") + payload
 
 
-def build_card_face_cmds(name, issued, expiry, points, message=""):
+def build_card_face_cmds(name, issued, expiry, points, message="", kanji_mode="auto"):
     """券面レイアウトを41hコマンドのデータ列(複数)にして返す(2026-07-29 レイアウト確定版)。
       お名前 ＋ 名前(縦倍)  … 長い名前(値幅170ドット超)は次の行に通常サイズで
       有効期限(通常)
@@ -935,7 +1023,7 @@ def build_card_face_cmds(name, issued, expiry, points, message=""):
     発行日は券面から廃止(DBで見られるため)。余白は4ドットで詰める。
     ESC E11/E21/E22 で文字サイズを行ごとに明示する(前の行のサイズを引きずらない)。"""
     def sj(t):
-        return str(t).encode("shift_jis", "replace")
+        return device_bytes(t, kanji_mode)
 
     name_v = f"{name} 様"
     cmds = []
@@ -1024,7 +1112,8 @@ def _card_face_print(face):
                 return {"error": "印字バッファクリアに失敗: " + status_text(st)}
             for c in build_card_face_cmds(face.get("name") or "", face.get("issued"),
                                           face.get("expiry"), face.get("points"),
-                                          face.get("message") or ""):
+                                          face.get("message") or "",
+                                          face.get("kanji_mode") or "auto"):
                 st = dev.set_print_text(c)
                 if st != 0x20:
                     return {"error": "印字データ設定に失敗: " + status_text(st)}
