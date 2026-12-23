@@ -5,17 +5,22 @@
  * 1行1件で保存する。画面（index.html）からは google.script.run で
  *   apiLoad(auth)                 … 全データの読み込み
  *   apiCall(action, payload, auth) … 書き込み（LockServiceで排他）→ 全データを返す
- * を呼ぶ。auth = { device: 端末ID, pin: 管理者暗証番号（任意） }
+ * を呼ぶ。auth = { device: 端末ID, pin: 管理者暗証番号（任意）, self: { id: スタッフID, pin: 本人の4桁暗証番号 }（任意） }
  *
  * 初回は エディタで setup() → importData() を1回ずつ実行する（README参照）。
  */
 
 const APP_TITLE = 'ヤナセ 休み希望';
 
+// バージョンはここ1か所で管理する（大きな変更 1.0→2.0／通常の修正 1.0→1.1／小さな直し 1.1→1.1.1）。
+// 更新したら CHANGELOG.md にも書き、デプロイの説明欄にも同じ内容を1行で書く。
+const APP_VERSION = '1.1';
+const APP_UPDATED = '2026-12-23';
+
 const SHEETS = {
-  staff: ['id', 'name', 'role', 'order', 'days', 'weight', 'half', 'showFixed', 'at'],
+  staff: ['id', 'name', 'role', 'order', 'days', 'weight', 'half', 'showFixed', 'at', 'pin'],
   events: ['id', 'date', 'end', 'title', 'kind', 'note'],
-  requests: ['id', 'staff', 'date', 'level', 'status', 'time', 'note', 'by', 'at'],
+  requests: ['id', 'staff', 'date', 'level', 'status', 'time', 'note', 'by', 'at', 'help', 'helper'],
   months: ['id', 'locked', 'at'],
   settings: ['id', 'minStaff'],
 };
@@ -23,7 +28,8 @@ const SHEETS = {
 const TYPES = { order: 'num', weight: 'num', at: 'num', minStaff: 'num', days: 'json', showFixed: 'bool', locked: 'bool' };
 
 const ROLES = ['経営者', '社員', 'パート'];
-const LEVELS = ['x', 't', 'p', 'w', 'a'];
+const LEVELS = ['x', 't', 'p', 'w']; // 'a'（確定の休み）は v1.1 で入力から外した。既存データは表示だけする
+const HELPS = ['', 'ok', 'ng'];      // ×のときの出勤のお願い：まだ／OK（helper が代わりに出る）／ダメ（社員に報告済み）
 const KINDS = ['event', 'mtg', 'off', 'other'];
 const DEFAULT_MIN_STAFF = 3.5;
 
@@ -123,7 +129,14 @@ function exportData() {
 // ---------------------------------------------------------------- 画面から呼ぶAPI
 
 function apiLoad(auth) {
-  return loadAll_(isAdmin_((auth || {}).pin));
+  auth = auth || {};
+  return loadAll_(isAdmin_(auth.pin), auth.self);
+}
+
+/** スタッフの本人確認（初回の名前＋暗証番号）。OKなら true、違えばエラー。 */
+function apiVerifyStaff(id, pin) {
+  if (!checkStaffPin_(id, pin)) throw new Error('暗証番号が違います。');
+  return true;
 }
 
 function apiCall(action, payload, auth) {
@@ -135,18 +148,26 @@ function apiCall(action, payload, auth) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) throw new Error('混み合っています。少し待ってからもう一度お試しください。');
   try {
-    h.fn(payload || {}, { admin: admin, device: String(auth.device || '').slice(0, 80) });
+    const self = auth.self && checkStaffPin_(auth.self.id, auth.self.pin) ? String(auth.self.id) : '';
+    h.fn(payload || {}, { admin: admin, self: self, device: String(auth.device || '').slice(0, 80) });
     SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
   }
-  return loadAll_(admin);
+  return loadAll_(admin, auth.self);
 }
 
-function loadAll_(admin) {
+function loadAll_(admin, self) {
   const settings = readTable_('settings').find(s => s.id === 'main') || {};
+  const staff = readTable_('staff');
+  let selfOk = null; // 本人情報が送られてこなかったときは null（判定しない）
+  if (self && self.id) { selfOk = false; try { selfOk = checkStaffPin_(self.id, self.pin, staff); } catch (e) { selfOk = false; } }
   return {
-    staff: readTable_('staff'),
+    // 暗証番号そのものは送らず、設定済みかどうかだけ送る
+    staff: staff.map(s => { const o = Object.assign({}, s); o.hasPin = !!s.pin; delete o.pin; return o; }),
+    selfOk: selfOk,
+    version: APP_VERSION,
+    updated: APP_UPDATED,
     events: readTable_('events'),
     requests: readTable_('requests'),
     months: readTable_('months'),
@@ -170,11 +191,26 @@ function isAdmin_(pin) {
   return false;
 }
 
+/** スタッフ本人の暗証番号（4桁）を照合する。10回続けて間違えるとそのスタッフは10分止める。 */
+function checkStaffPin_(id, pin, staff) {
+  id = String(id || ''); pin = String(pin || '').trim();
+  if (!id || !pin) return false;
+  const cache = CacheService.getScriptCache();
+  const key = 'sfail_' + id;
+  const fails = +(cache.get(key) || 0);
+  if (fails >= 10) throw new Error('暗証番号の間違いが続いたため、10分ほど止めています。');
+  const s = (staff || readTable_('staff')).find(x => x.id === id);
+  if (s && s.pin && String(s.pin) === pin) return true;
+  cache.put(key, String(fails + 1), 600);
+  return false;
+}
+
 // ---------------------------------------------------------------- 操作
 
 const HANDLERS = {
   addRequest: { fn: addRequest_ },
   deleteRequest: { fn: deleteRequest_ },
+  updateHelp: { fn: updateHelp_ },
   flipRequest: { admin: true, fn: flipRequest_ },
   saveEvent: { admin: true, fn: saveEvent_ },
   deleteEvent: { admin: true, fn: deleteEvent_ },
@@ -190,11 +226,11 @@ function addRequest_(p, ctx) {
   const staff = readTable_('staff');
   const s = staff.find(x => x.id === p.staff);
   if (!s) throw new Error('名前を選んでください。');
+  if (!ctx.admin && ctx.self !== s.id) throw new Error('本人確認ができていません。名前と暗証番号を入れ直してください。');
   const date = String(p.date || '');
   if (!isDate_(date)) throw new Error('日付が正しくありません。');
   const level = String(p.level || '');
   if (LEVELS.indexOf(level) < 0) throw new Error('希望の種類が正しくありません。');
-  if (level === 'a' && !ctx.admin) throw new Error('確定の休みは管理者だけが入れられます。');
   const mk = date.slice(0, 7);
   const lk = isLocked_(mk);
   if (lk && !ctx.admin) throw new Error('この月のシフトは確定済みです。変更は管理者に相談してください。');
@@ -207,7 +243,8 @@ function addRequest_(p, ctx) {
   if (level === 'p' && !time) throw new Error('いない時間を入れてください（例：17時〜外出）。');
   const reqs = readTable_('requests');
   if (reqs.some(r => r.date === date && r.staff === s.id)) throw new Error('この日はすでに入っています。');
-  const status = level === 'a' || (ctx.admin && lk && level !== 'p' && level !== 'w') ? 'ok' : 'pending';
+  const status = ctx.admin && lk && level !== 'p' && level !== 'w' ? 'ok' : 'pending';
+  const help = level === 'x' ? cleanHelp_(p.help, p.helper, s.id, staff) : { help: '', helper: '' };
   reqs.push({
     id: Utilities.getUuid(),
     staff: s.id,
@@ -216,8 +253,10 @@ function addRequest_(p, ctx) {
     status: status,
     time: level === 'p' || level === 'w' ? time : '',
     note: String(p.note || '').trim().slice(0, 80),
-    by: ctx.device,
+    by: ctx.admin && ctx.self !== s.id ? 'admin' : s.id,
     at: Date.now(),
+    help: help.help,
+    helper: help.helper,
   });
   writeTable_('requests', reqs);
 }
@@ -228,9 +267,30 @@ function deleteRequest_(p, ctx) {
   if (!r) return; // すでに消えている
   if (!ctx.admin) {
     if (isLocked_(r.date.slice(0, 7))) throw new Error('この月のシフトは確定済みです。取消は管理者に相談してください。');
-    if (!r.by || r.by !== ctx.device) throw new Error('取消できるのは、入れた本人（同じスマホ）か管理者だけです。');
+    if (!ctx.self || r.staff !== ctx.self) throw new Error('取消できるのは本人か管理者だけです。');
   }
   writeTable_('requests', reqs.filter(x => x.id !== r.id));
+}
+
+/** ×の「出勤のお願い」の状態を変える（本人か管理者）。確定済みの月でも変えられる。 */
+function updateHelp_(p, ctx) {
+  const reqs = readTable_('requests');
+  const r = reqs.find(x => x.id === p.id);
+  if (!r) throw new Error('希望が見つかりません。');
+  if (r.level !== 'x') throw new Error('出勤のお願いは×のときだけです。');
+  if (!ctx.admin && (!ctx.self || r.staff !== ctx.self)) throw new Error('変更できるのは本人か管理者だけです。');
+  const h = cleanHelp_(p.help, p.helper, r.staff, readTable_('staff'));
+  r.help = h.help; r.helper = h.helper;
+  writeTable_('requests', reqs);
+}
+
+function cleanHelp_(help, helper, staffId, staff) {
+  help = String(help || '');
+  if (HELPS.indexOf(help) < 0) help = '';
+  helper = String(helper || '');
+  if (help !== 'ok') return { help: help, helper: '' };
+  if (!helper || helper === staffId || !staff.some(x => x.id === helper)) throw new Error('代わりに出る人を選んでください。');
+  return { help: 'ok', helper: helper };
 }
 
 function flipRequest_(p) {
@@ -327,6 +387,10 @@ function updateStaff_(p) {
     case 'weight': s.weight = +v === 0.5 ? 0.5 : 1; break;
     case 'showFixed': s.showFixed = !!v; break;
     case 'half': s.half = String(v || '').trim().slice(0, 40); break;
+    case 'pin':
+      if (v !== '' && !/^\d{4}$/.test(String(v))) throw new Error('暗証番号は4桁の数字にしてください。');
+      s.pin = String(v);
+      break;
     case 'days':
       if (!Array.isArray(v)) throw new Error('曜日が正しくありません。');
       s.days = v.map(Number).filter(n => n >= 0 && n <= 6).filter((n, i, a) => a.indexOf(n) === i).sort();
@@ -402,6 +466,8 @@ function readTable_(name) {
 function writeTable_(name, rows) {
   const cols = SHEETS[name];
   const sh = sheet_(name);
+  // 列を増やしたとき（v1.1 で pin・help・helper を追加）も見出しがそろうように、毎回1行目を書く
+  sh.getRange(1, 1, 1, cols.length).setNumberFormat('@').setValues([cols]);
   const last = sh.getLastRow();
   if (last >= 2) sh.getRange(2, 1, last - 1, cols.length).clearContent();
   if (!rows.length) return;

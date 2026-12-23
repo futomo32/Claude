@@ -28,7 +28,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .btn:focus-visible,.day:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
 .legend{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--mute);font-size:14px;margin:14px 0 10px}
 #status{color:var(--mute);font-size:14px;min-height:1.5em}
-.stbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.stbar #status{flex:1 1 12em}
+.stbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}.stbar #status{flex:1 1 12em}
 .cal{border-top:1px solid var(--line);border-left:1px solid var(--line)}
 .wrow{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
 .pc{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:22px;padding:2px 6px;background:var(--cell);border-right:1px solid var(--line);cursor:pointer}
@@ -88,16 +88,25 @@ body{padding-bottom:120px}
 @media(max-width:600px){.evl{grid-template-columns:minmax(0,1fr) auto auto}.evl .k{display:none}.evl .t{grid-column:1/-1;order:-1}.evf{grid-template-columns:minmax(0,1fr)}}
 .chip{display:inline-flex;gap:4px;align-items:center;font-size:13px;line-height:1.3;padding:1px 7px;border-radius:6px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .chip{--c:var(--r1)}.chip.r0{--c:var(--r0)}.chip.r2{--c:var(--r2)}
-.chip.x,.chip.ok{background:var(--c);color:#fff}
-.chip.t,.chip.p{border:1px solid var(--c);color:var(--c)}
-.chip.p{border-style:dashed}
-.chip.ok{box-shadow:inset 0 0 0 2px light-dark(#0005,#fff6)}
+/* v1.1：未確定＝太い枠線で中は白、確定＝区分の色で塗りつぶし。×・△のマークはどちらも残す */
+.chip.pd{border:2px solid var(--c);color:var(--c);background:light-dark(#fff,#0000);font-weight:700;padding:0 6px}
+.chip.ok{background:var(--c);color:#fff;border:2px solid var(--c);font-weight:700;padding:0 6px}
+.chip.p{border:1px dashed var(--c);color:var(--c)}
+.cw{display:inline-flex;align-items:center;gap:2px;max-width:100%}
+.hm{font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:5em}
+.hm.ok{color:light-dark(#2e7d4f,#6cc391)}.hm.ng{color:var(--warn);font-size:13px}
+.who{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;margin:4px 0 8px}
+.who b{font-size:15px}
+.dl{font-size:15px;font-weight:700;margin:10px 0 6px}
+.ver{text-align:center;color:var(--mute);font-size:12px;margin:0 0 12px}
+.srow .pin{grid-column:1/-1;min-height:40px;font-size:15px}
+.hsel{width:auto;min-height:36px;font-size:14px;padding:0 8px}
 .lock{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px}
 .lock b{color:var(--ok)}
 .sm.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .tg{display:flex;gap:4px}
 .sheet li .note.over{color:var(--warn);font-weight:700}
-.chip.no{opacity:.6}
+.chip.no{border:1px solid var(--c);color:var(--c);opacity:.55}
 .chip.w{border:1px solid var(--c);color:var(--c);background:light-dark(#fff,#0000);font-weight:700}
 .chip.fx{cursor:pointer;background:var(--closed);color:var(--mute);border:1px dashed var(--line)}
 table{border-collapse:collapse;width:100%;font-size:15px}
@@ -128,10 +137,11 @@ select,input[type=text],input[type=password]{width:100%;min-height:44px;font:inh
 <div class="band">
 <header><h1>ヤナセ 休み希望</h1>
 <div class="nav"><button class="btn" id="prev" aria-label="前の月">‹</button><b id="mon"></b><button class="btn" id="next" aria-label="次の月">›</button></div></header>
-<div class="legend"><span><span class="chip x r2">経営者</span> <span class="chip x r1">社員</span> <span class="chip x r0">パート</span></span><span>× どうしても休みたい</span><span>△ できれば休みたい</span><span><span class="chip p r1">17時〜</span> 一部いない</span><span><span class="chip ok r1">休</span> 確定した休み（△からは休△）</span><span><span class="chip t no r1">出△</span> △だったが出勤</span><span><span class="chip fx">固休</span> 基本の休み（押すと出勤にできる）</span><span><span class="chip w r0">出</span> 固休の日に出勤</span><span>日付の右＝出勤予定の人数（<span class="cnt low" style="margin:0">黄色</span>は最低人数割れ）</span><span style="color:var(--warn)">赤い背景＝社員の休みが重なる日</span></div>
 <div class="stbar"><div id="status">読み込み中…</div><button class="sm" id="reload">最新にする</button></div>
-<details class="rulebox"><summary>シフトのルールを見る</summary>
-<h4>シフトが決まるまでの流れ</h4><ul><li>随時：どうしても休みたい日は、分かり次第「×」を出す</li><li>5日まで：会社が翌月のイベント・全体ミーティングなどを決める</li><li>10日まで：パート休み希望提出</li><li>15日まで：社員休み希望提出</li><li>20日まで：シフトを確定して公開する</li></ul>
+<div class="who" id="who"></div>
+<p class="dl" id="deadline"></p>
+<details class="rulebox"><summary>締め切り・ルール</summary>
+<h4>シフトが決まるまでの流れ</h4><ul><li>随時：どうしても休みたい日は、分かり次第「×」を出す。<br>同時に、相方に出勤を依頼・相談する。OKならアプリに入力、ダメならなるべく早く社員に報告する。</li><li>5日まで：会社が翌月のイベント・全体ミーティングなどを決める</li><li>10日まで：パート休み希望提出</li><li>15日まで：社員休み希望提出</li><li>20日まで：シフトを確定して公開する</li></ul>
 <h4>みんなのルール</h4><ul><li>社員同士、及び、パート同士の休みが重ならないよう、極力声をかけあって調整する。</li></ul>
 <h4>社員のルール</h4><ul><li>出勤人数は3.5〜4人を目指す（社長・MNGの急な外出があっても回るように）</li><li>業務、会議、ミニイベントなど考慮して休みをとる。</li><li>基本的に、「×」（どうしても休み）は、月1〜2日まで。休日の休み希望は2日までとする。</li><li>「△」（できれば休み）は、バランスを見ながら自由に出してよい</li></ul><p class="tag" style="margin:0 0 12px">※ルールは随時変更する可能性があります。</p></details>
 <div class="lanes"><span>各日の段：日付・人数 ／ 会社の予定 ／ 経営者 ／ 社員 ／ パート</span></div>
@@ -155,6 +165,15 @@ select,input[type=text],input[type=password]{width:100%;min-height:44px;font:inh
 <div id="adminOut" hidden><p class="tag">このスマホでは管理者として表示しています。</p><button class="btn" id="pinOut" style="margin-bottom:12px">管理者をやめる</button></div>
 </details></div>
 
+<div class="band" style="padding-top:0"><p class="ver" id="ver"></p></div>
+
+<div class="sheetbg" id="idSheet" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="idTitle">
+<h3 id="idTitle">本人確認</h3><p class="tag" style="margin:0">名前と暗証番号（4桁）を入れてください。このスマホが覚えるので、次からは入れなくて大丈夫です。暗証番号は管理者から聞いてください。</p>
+<label class="f" for="idName">名前</label><select id="idName"></select>
+<label class="f" for="idPin">暗証番号（4桁）</label><input type="password" id="idPin" inputmode="numeric" maxlength="4" autocomplete="off">
+<div class="msg" id="idMsg"></div>
+<div class="row"><button class="btn" id="idClose">閉じる</button><button class="btn pri" id="idOk">この名前で使う</button></div></div></div>
+
 <div class="sheetbg" id="rev" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rTitle">
 <h3 id="rTitle"></h3><p class="tag" style="margin:0 0 8px">△の希望を1件ずつ「休み」か「出勤」に決めてください。×の希望はすべて休みとして確定します。</p>
 <ul id="rList"></ul><div class="msg" id="rMsg"></div>
@@ -162,10 +181,13 @@ select,input[type=text],input[type=password]{width:100%;min-height:44px;font:inh
 <div class="sheetbg" id="sheet" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sTitle">
 <h3 id="sTitle"></h3><ul id="sList"></ul>
 <div id="form">
-<label class="f" for="fName">名前</label><select id="fName"></select>
+<div id="nameAdmin"><label class="f" for="fName">名前（管理者は全員分を入力できます）</label><select id="fName"></select></div>
+<div id="nameSelf" class="who" style="margin-top:6px"></div>
 <label class="f">希望の強さ</label>
-<div class="lv"><label><input type="radio" name="lv" value="x" checked>× どうしても休み</label><label><input type="radio" name="lv" value="t">△ できれば休み</label><label><input type="radio" name="lv" value="p">一部いない（時間）</label><label><input type="radio" name="lv" value="w">出勤できる（固休の日）</label><label id="lvA" hidden><input type="radio" name="lv" value="a">確定の休みを入れる</label></div>
+<div class="lv"><label><input type="radio" name="lv" value="x" checked>× どうしても休み</label><label><input type="radio" name="lv" value="t">△ できれば休み</label><label><input type="radio" name="lv" value="p">一部いない（時間）</label><label><input type="radio" name="lv" value="w">出勤できる（固休の日）</label></div>
 <div id="timeBox" hidden><label class="f" for="fTime">いない時間</label><input type="text" id="fTime" maxlength="12" placeholder="例：17時〜外出、〜13時"></div>
+<div id="helpBox"><label class="f">出勤のお願い（代わりに出てくれる人）</label><div class="lv"><label><input type="radio" name="hp" value="" checked>まだ</label><label><input type="radio" name="hp" value="ok">OK（出る人を選ぶ）</label><label><input type="radio" name="hp" value="ng">ダメ（社員に報告済み）</label></div>
+<select id="fHelper" hidden style="margin-top:8px"></select></div>
 <label class="f" for="fNote">メモ（任意）</label><input type="text" id="fNote" maxlength="80" placeholder="例：通院、子どもの行事">
 </div>
 <div id="closedMsg" class="tag" hidden></div>
@@ -186,6 +208,9 @@ const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},se
 // 端末ID：この端末で入れた希望を本人が取り消せるようにするための印（Claude版のアカウントIDの代わり）
 let me=store.get('yanase-device');if(!me){me='d_'+(crypto.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2));store.set('yanase-device',me)}
 let pin=store.get('yanase-pin')||'';
+// 本人：初回に名前＋4桁の暗証番号で確認し、このスマホに覚える {id,pin}
+let self=null;try{self=JSON.parse(store.get('yanase-self')||'null')}catch(e){self=null}
+const setSelf=v=>{self=v;if(v)store.set('yanase-self',JSON.stringify(v));else store.del('yanase-self')};
 let loaded=false,admin=false,staff=[],reqs=[],events=[],months=[],sel=null;
 const locked=mk=>!!(months.find(x=>x.id===mk)||{}).locked;
 const cur=new Date();cur.setDate(1);
@@ -193,12 +218,17 @@ const ord=s=>s.order??999,sorted=()=>[...staff].sort((a,b)=>ord(a)-ord(b)||(a.at
 const st=id=>staff.find(s=>s.id===id)||{name:'（削除済み）',role:''};
 const isWE=k=>{const w=new Date(k+'T00:00').getDay();return w===0||w===6};
 const RC={'パート':'r0','社員':'r1','経営者':'r2'};
+const MARK={x:'×',t:'△',p:'一部いない',w:'出勤できる',a:'休'};
 const chip=r=>{const s=st(r.staff),n=esc(s.name),rc=RC[s.role]||'r1';
  if(r.level==='w')return `<span class="chip w ${rc}"><span class="nm">${n}</span>出${esc(r.time||'')}</span>`;
  if(r.level==='p')return `<span class="chip p ${rc}"><span class="nm">${n}</span>${esc(r.time||'一部')}</span>`;
- if(r.status==='no')return `<span class="chip t no ${rc}" title="△→出勤"><span class="nm">${n}</span>出△</span>`;
- if(r.status==='ok')return `<span class="chip ok ${rc}"><span class="nm">${n}</span>休${r.level==='t'?'△':''}</span>`;
- return `<span class="chip ${r.level==='t'?'t':'x'} ${rc}"><span class="nm">${n}</span>${r.level==='t'?'△':'×'}</span>`};
+ if(r.status==='no')return `<span class="chip no ${rc}" title="△→出勤"><span class="nm">${n}</span>出△</span>`;
+ // 確定しても×・△のマークはそのまま（確定＝塗りつぶし、未確定＝太い枠線）。以前の「確定の休み」は「休」
+ const mk=r.level==='a'?'休':r.level==='t'?'△':'×',fill=r.status==='ok'||r.level==='a';
+ const c=`<span class="chip ${fill?'ok':'pd'} ${rc}"><span class="nm">${n}</span>${mk}</span>`;
+ return r.level==='x'&&r.help?`<span class="cw">${c}${helpMark(r)}</span>`:c};
+const helpMark=r=>r.help==='ok'?`<span class="hm ok" title="代わりに出る人">✓${esc(st(r.helper).name)}</span>`:r.help==='ng'?'<span class="hm ng" title="代わりの人が見つからず、社員に報告済み">!</span>':'';
+const helpText=r=>r.help==='ok'?`出勤のお願い：OK（${esc(st(r.helper).name)}さんが出る）`:r.help==='ng'?'出勤のお願い：ダメ（社員に報告済み）':'出勤のお願い：まだ';
 const KIND={event:'イベント',mtg:'全体MTG',off:'臨時休業',other:'その他'};
 const kd=e=>KIND[e.kind]?e.kind:'event';
 const evOn=k=>events.filter(e=>e.date<=k&&k<=(e.end||e.date)).sort((a,b)=>a.date<b.date?-1:1);
@@ -223,17 +253,20 @@ const curMk=()=>cur.getFullYear()+'-'+pad(cur.getMonth()+1);
 function gas(fn,...args){return new Promise((ok,ng)=>{
  if(!(window.google&&google.script&&google.script.run))return ng(new Error('この画面はGoogle Apps Scriptのウェブアプリとして開いてください。'));
  google.script.run.withSuccessHandler(ok).withFailureHandler(e=>ng(e instanceof Error?e:new Error(String(e&&e.message||e))))[fn](...args)})}
-const auth=()=>({device:me,pin});
+const auth=()=>({device:me,pin,self});
 function apply(d){if(!d)return;staff=d.staff||[];reqs=d.requests||[];events=d.events||[];months=d.months||[];minStaff=+d.minStaff||3.5;
  if(pin&&!d.admin){pin='';store.del('yanase-pin')}
+ if(self&&d.selfOk===false){setSelf(null);selfLost=true}
+ if(d.version)$('#ver').textContent=`v${d.version}（${d.updated}更新）`;
  admin=!!d.admin;loaded=true;lastLoad=Date.now();done();render()}
+let selfLost=false;
 // 書き込み：サーバーで保存したあと、最新の全データが返ってくる
 async function call(action,payload){const d=await gas('apiCall',action,payload||{},auth());apply(d);return d}
 let lastLoad=0,loading=false;
 async function load(quiet){if(loading)return;loading=true;if(!quiet)$('#status').textContent='読み込み中…';
  try{apply(await gas('apiLoad',auth()))}catch(e){$('#status').textContent='データを読み込めませんでした：'+e.message}
  loading=false}
-function done(){$('#status').textContent=admin?'管理者として表示中：月ごとの「シフトを確定する」で休みを一括確定できます。会社の予定は下の欄で追加・編集できます。':'';
+function done(){$('#status').textContent=admin?'管理者として表示中：月ごとの「シフトを確定する」で休みを一括確定できます。会社の予定は下の欄で追加・編集できます。':selfLost?'暗証番号が変わったため、本人確認をやり直してください。':'';
  $('#adminIn').hidden=admin;$('#adminOut').hidden=!admin;$('#adminSum').textContent=admin?'管理者メニュー（ログイン中）':'管理者メニュー'}
 const errText=e=>(e&&e.message)||'操作できませんでした。';
 
@@ -247,8 +280,8 @@ function render(){
  for(let w=0;w<cells.length;w+=7){
   const info=cells.slice(w,w+7).map(d=>{if(!d)return null;const dt=new Date(y,m,d),k=ymd(dt),wd=dt.getDay();
    const rs=reqs.filter(r=>r.date===k).sort((a,b)=>ord(st(a.staff))-ord(st(b.staff))),ev=evOn(k),off=ev.some(e=>kd(e)==='off');
-   const shain=rs.filter(r=>st(r.staff).role==='社員'&&r.level!=='p'&&r.level!=='w').length;
-   const warn=shain>=2||(ev.some(e=>e.kind==='mtg')&&rs.some(r=>r.level!=='p'));
+   // v1.1：社員の休みが重なる日の赤い背景は廃止。全体MTGの日に休み希望がある日だけ赤くする
+   const warn=ev.some(e=>e.kind==='mtg')&&rs.some(r=>r.level!=='p'&&r.level!=='w'&&r.status!=='no');
    return{d,k,wd,rs,ev,off,warn,hc:heads(k,wd,rs),cls:(wd==2||off?' closed':'')+(warn?' warn':'')}});
   const lane=(L,f)=>info.map(c=>c?`<div class="pc l${L}${c.cls}" data-d="${c.k}">${f(c)}</div>`:`<div class="pc l${L} nil"></div>`).join('');
   const role=R=>c=>c.rs.filter(r=>(st(r.staff).role||'社員')===R).map(chip).join('')+(c.wd===2||c.off?'':sorted().filter(s=>(s.role||'社員')===R&&s.showFixed!==false&&!baseDays(s).includes(c.wd)&&!c.rs.some(r=>r.staff===s.id)).map(s=>`<span class="chip fx" title="押すと出勤にできます" data-fx="${esc(s.id)}"><span class="nm">${esc(s.name)}</span>固休</span>`).join(''));
@@ -258,6 +291,7 @@ function render(){
    lane(2,role('経営者'))+lane(3,role('社員'))+lane(4,role('パート'))+'</div>';
  }
  $('#cal').innerHTML=h;
+ renderWho();renderDeadline();
  const list=sorted();
  $('#sum').innerHTML=list.length?list.map(s=>{
   const rs=monthReqs(s.id,mk),we=rs.filter(r=>isWE(r.date)).length;
@@ -266,12 +300,20 @@ function render(){
   return `<tr><td>${esc(s.name)}</td><td>${esc(s.role)}</td><td class="n${ov&&rs.length>2?' over':''}">${rs.length}</td><td class="n${ov&&we>2?' over':''}">${we}</td><td class="n">${ok}</td></tr>`}).join('')
   :`<tr><td colspan="5" style="color:var(--mute)">${admin?'下の「スタッフ登録」から名前を追加してください。':'スタッフがまだ登録されていません。管理者に登録を頼んでください。'}</td></tr>`;
  $('#staffBox').hidden=!admin;
- if(admin)$('#staffList').innerHTML='<p class="tag">曜日ボタン＝基本の出勤日（黒が出勤）。人数の計算に使います。</p>'+list.map(s=>{const bd=baseDays(s);return `<div class="srow"><span>${esc(s.name)}</span><select data-role="${esc(s.id)}" aria-label="区分">${['経営者','社員','パート'].map(o=>`<option${o===s.role?' selected':''}>${o}</option>`).join('')}</select><select data-wt="${esc(s.id)}" aria-label="人数">${[1,0.5].map(v=>`<option value="${v}"${(+s.weight||1)===v?' selected':''}>${v}人分</option>`).join('')}</select><span class="wk">${WD.map((w,i)=>`<button class="${bd.includes(i)?'on':''}" data-wk="${esc(s.id)}" data-i="${i}" aria-pressed="${bd.includes(i)}">${w}</button>`).join('')}</span><button class="sm" data-delstaff="${esc(s.id)}">削除</button><label class="tag" style="grid-column:1/-1;display:flex;align-items:center;gap:6px"><input type="checkbox" data-sf="${esc(s.id)}"${s.showFixed===false?'':' checked'}>出勤曜日以外に「固休」を表示する</label><input type="text" class="half" data-half="${esc(s.id)}" value="${esc(s.half||'')}" maxlength="40" placeholder="0.5人分になる日（例：日曜、10日、月末）"></div>`}).join('');
+ if(admin)$('#staffList').innerHTML='<p class="tag">曜日ボタン＝基本の出勤日（黒が出勤）。人数の計算に使います。</p>'+list.map(s=>{const bd=baseDays(s);return `<div class="srow"><span>${esc(s.name)}</span><select data-role="${esc(s.id)}" aria-label="区分">${['経営者','社員','パート'].map(o=>`<option${o===s.role?' selected':''}>${o}</option>`).join('')}</select><select data-wt="${esc(s.id)}" aria-label="人数">${[1,0.5].map(v=>`<option value="${v}"${(+s.weight||1)===v?' selected':''}>${v}人分</option>`).join('')}</select><span class="wk">${WD.map((w,i)=>`<button class="${bd.includes(i)?'on':''}" data-wk="${esc(s.id)}" data-i="${i}" aria-pressed="${bd.includes(i)}">${w}</button>`).join('')}</span><button class="sm" data-delstaff="${esc(s.id)}">削除</button><label class="tag" style="grid-column:1/-1;display:flex;align-items:center;gap:6px"><input type="checkbox" data-sf="${esc(s.id)}"${s.showFixed===false?'':' checked'}>出勤曜日以外に「固休」を表示する</label><input type="text" class="half" data-half="${esc(s.id)}" value="${esc(s.half||'')}" maxlength="40" placeholder="0.5人分になる日（例：日曜、10日、月末）"><input type="password" class="pin" data-pin="${esc(s.id)}" inputmode="numeric" maxlength="4" autocomplete="new-password" placeholder="${s.hasPin?'本人の暗証番号：設定済み（変えるときだけ4桁を入力）':'本人の暗証番号：未設定（4桁を入力）'}" aria-label="${esc(s.name)}さんの暗証番号"></div>`}).join('');
  const lk=locked(mk);$('#lockBar').innerHTML=(lk?`<b>${m+1}月のシフトは確定済みです。</b>`:`<span class="tag">${m+1}月はまだ確定していません。</span>`)+(admin?`<label class="minr">1日の最低人数<input type="number" id="minIn" min="1" max="20" step="0.5" value="${minStaff}">人</label><button class="btn ${lk?'':'pri'}" id="lockBtn">${lk?'確定を解除する':m+1+'月のシフトを確定する'}</button>`:'');
  $('#evForm').hidden=!admin;$('#sumBox').hidden=!admin;$('#evListT').style.marginTop=admin?'22px':'0';renderEvList(y,m);
  if(sel&&!$('#sheet').hidden)renderSheet(true);
  if(!$('#rev').hidden)renderRev();
 }
+function renderWho(){const s=self&&staff.find(x=>x.id===self.id);
+ $('#who').innerHTML=s?`<span><b>${esc(s.name)}さん</b>として入力中</span><button class="sm" data-switch="1">別の人に切り替え</button>`
+  :loaded&&!admin?`<span class="tag">休み希望を出すには、はじめに名前と暗証番号を入れてください。</span><button class="sm" data-switch="1">名前と暗証番号を入れる</button>`:''}
+// 次の締め切り：15日までは翌月分（パート10日・社員15日）、16日からは翌々月分。過ぎた方は出さない
+function renderDeadline(){const t=new Date(),d=t.getDate(),base=new Date(t.getFullYear(),t.getMonth()+(d>15?1:0),1);
+ const tm=new Date(base.getFullYear(),base.getMonth()+1,1),bm=base.getMonth()+1,parts=[];
+ if(d>15||d<=10)parts.push(`パート${bm}/10`);parts.push(`社員${bm}/15`);
+ $('#deadline').textContent=`次の締め切り：${tm.getMonth()+1}月分 ${parts.join('・')}`}
 function renderEvList(y,m){
  const a=y+'-'+pad(m+1)+'-01',b=y+'-'+pad(m+1)+'-31';
  const es=events.filter(e=>e.date<=b&&(e.end||e.date)>=a).sort((p,q)=>p.date<q.date?-1:1);
@@ -285,37 +327,57 @@ function renderSheet(keep){
  const k=sel,dt=new Date(k+'T00:00'),offE=evOn(k).find(e=>kd(e)==='off'),closed=dt.getDay()===2||!!offE;
  $('#sTitle').textContent=`${dt.getMonth()+1}月${dt.getDate()}日（${WD[dt.getDay()]}）`;
  const ev=evOn(k),rs=reqs.filter(r=>r.date===k).sort((a,b)=>ord(st(a.staff))-ord(st(b.staff)));
+ const mine=r=>!!(self&&r.staff===self.id),lk=locked(k.slice(0,7));
  $('#sList').innerHTML=ev.map(e=>`<li><span class="ev k-${kd(e)}">${esc(e.title)}</span><span class="note">${KIND[kd(e)]}${kd(e)==='mtg'?'・全員出勤':''}${e.note?' ／ '+esc(e.note):''}${e.end&&e.end!==e.date?'（'+md(e.date)+'〜'+md(e.end)+'）':''}</span>${admin?`<button class="sm" data-edev="${esc(e.id)}">編集</button><button class="sm" data-delev="${esc(e.id)}">削除</button>`:''}</li>`).join('')+
-  rs.map(r=>`<li>${chip(r)}<span class="note">${esc(r.note)}</span>${admin&&r.level==='t'&&locked(k.slice(0,7))?`<button class="sm" data-flip="${esc(r.id)}">${r.status==='no'?'休みにする':'出勤にする'}</button>`:''}${admin||(r.by===me&&!locked(k.slice(0,7)))?`<button class="sm" data-del="${esc(r.id)}">取消</button>`:''}</li>`).join('')||
+  rs.map(r=>`<li>${chip(r)}<span class="note">${esc(r.note)}${r.level==='x'&&!(admin||mine(r))?(r.note?' ／ ':'')+helpText(r):''}</span>${admin&&r.level==='t'&&lk?`<button class="sm" data-flip="${esc(r.id)}">${r.status==='no'?'休みにする':'出勤にする'}</button>`:''}${admin||(mine(r)&&!lk)?`<button class="sm" data-del="${esc(r.id)}">取消</button>`:''}${r.level==='x'&&(admin||mine(r))?helpSelect(r):''}</li>`).join('')||
   '<li><span class="note">まだ希望はありません。</span></li>';
  $('#form').hidden=closed;$('#send').hidden=closed;$('#closedMsg').hidden=!closed;$('#closedMsg').textContent=offE?`この日は臨時休業（${offE.title}）です。`:'火曜日は定休日です。';
- $('#lvA').hidden=!admin;if(!admin&&$('input[name=lv][value=a]').checked){$('input[name=lv][value=x]').checked=true}
- {const v=document.querySelector('input[name=lv]:checked').value;$('#timeBox').hidden=v!=='p'&&v!=='w'}$('#evBox').hidden=!admin;
- const pick=keep?$('#fName').value:store.get('yanase-me');
+ lvChange();$('#evBox').hidden=!admin;
+ // 名前：管理者は選べる。スタッフは本人に固定
+ $('#nameAdmin').hidden=!admin;$('#nameSelf').hidden=admin;
+ const sf=self&&staff.find(x=>x.id===self.id);
+ $('#nameSelf').innerHTML=sf?`<span><b>${esc(sf.name)}さん</b>として入力中</span><button class="sm" data-switch="1">別の人に切り替え</button>`:'';
+ const pick=keep?$('#fName').value:(store.get('yanase-me')||(self&&self.id));
  $('#fName').innerHTML='<option value="">選んでください</option>'+sorted().map(s=>`<option value="${esc(s.id)}"${s.id===pick?' selected':''}>${esc(s.name)}（${esc(s.role)}）</option>`).join('');
+ helperOptions(keep);
 }
+const who=()=>admin?$('#fName').value:(self?self.id:'');
+// 出勤のお願い：代わりに出る人の候補（本人以外の全員）
+function helperOptions(keep){const cur=keep?$('#fHelper').value:'',me2=who();
+ $('#fHelper').innerHTML='<option value="">代わりに出る人を選んでください</option>'+sorted().filter(s=>s.id!==me2).map(s=>`<option value="${esc(s.id)}"${s.id===cur?' selected':''}>${esc(s.name)}</option>`).join('')}
+function helpSelect(r){const v=r.help==='ok'?'ok:'+r.helper:r.help||'';
+ return `<label class="tag" style="flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap">出勤のお願い<select class="hsel" data-help="${esc(r.id)}"><option value=""${v===''?' selected':''}>まだ</option>${sorted().filter(s=>s.id!==r.staff).map(s=>`<option value="ok:${esc(s.id)}"${v==='ok:'+s.id?' selected':''}>OK：${esc(s.name)}さんが出る</option>`).join('')}<option value="ng"${v==='ng'?' selected':''}>ダメ（社員に報告済み）</option></select></label>`}
+function lvChange(){const v=document.querySelector('input[name=lv]:checked').value;$('#timeBox').hidden=v!=='p'&&v!=='w';$('#helpBox').hidden=v!=='x';
+ $('#fHelper').hidden=document.querySelector('input[name=hp]:checked').value!=='ok';
+ $('label[for=fTime]').textContent=v==='w'?'出られる時間':'いない時間';$('#fTime').placeholder=v==='w'?'時間だけなら（例：〜12時）。空欄なら1日':'例：17時〜外出、〜13時'}
 const msg=t=>$('#msg').textContent=t;
-function openDay(k){sel=k;msg('');$('#fNote').value='';$('#fTime').value='';renderSheet();$('#sheet').hidden=false;$('#fName').focus()}
+function openDay(k,fx){if(loaded&&!admin&&!self){pendingDay=[k,fx];return openId()}
+ sel=k;msg('');$('#fNote').value='';$('#fTime').value='';document.querySelector('input[name=hp][value=""]').checked=true;
+ if(fx){$('input[name=lv][value=w]').checked=true}renderSheet();$('#sheet').hidden=false}
+let pendingDay=null;
 function closeSheet(){$('#sheet').hidden=true;sel=null}
 
 async function send(){
  if(!loaded)return msg('まだ読み込み中です。少し待ってください。');
- const sid=$('#fName').value;if(!sid)return msg('名前を選んでください。');
+ const sid=who();if(!sid)return msg(admin?'名前を選んでください。':'はじめに名前と暗証番号を入れてください。');
  const level=document.querySelector('input[name=lv]:checked').value,s=st(sid),time=$('#fTime').value.trim().slice(0,12);
  if(!admin&&locked(sel.slice(0,7)))return msg('この月のシフトは確定済みです。変更は管理者に相談してください。');
  if(level==='w'&&baseDays(s).includes(new Date(sel+'T00:00').getDay()))return msg('この日はもともと出勤日です。');
  if(level==='p'&&!time)return msg('いない時間を入れてください（例：17時〜外出）。');
  if(reqs.some(r=>r.date===sel&&r.staff===sid))return msg('この日はすでに入っています。');
- store.set('yanase-me',sid);
+ const help=level==='x'?document.querySelector('input[name=hp]:checked').value:'',helper=help==='ok'?$('#fHelper').value:'';
+ if(help==='ok'&&!helper)return msg('代わりに出る人を選んでください。');
+ if(admin)store.set('yanase-me',sid);
  const b=$('#send');b.disabled=true;b.textContent='送信中…';
- try{await call('addRequest',{staff:sid,date:sel,level,time:level==='p'||level==='w'?time:'',note:$('#fNote').value.trim().slice(0,80)});closeSheet()}
+ try{await call('addRequest',{staff:sid,date:sel,level,time:level==='p'||level==='w'?time:'',note:$('#fNote').value.trim().slice(0,80),help,helper});closeSheet()}
  catch(e){msg(errText(e))}
  b.disabled=false;b.textContent='希望を出す';
 }
 // 画面のどこから押したかに合わせて、エラーを出す場所を選ぶ
 async function act(fn,where){try{await fn()}catch(e){const t=errText(e);if(where)where.textContent=t;else if(!$('#sheet').hidden)msg(t);else $('#status').textContent=t}}
 
-$('#cal').addEventListener('click',e=>{const fx=e.target.closest('[data-fx]'),b0=e.target.closest('.pc[data-d]');if(fx&&b0){openDay(b0.dataset.d);$('#fName').value=fx.dataset.fx;const w=document.querySelector('input[name=lv][value=w]');w.checked=true;w.dispatchEvent(new Event('change'));return}
+$('#cal').addEventListener('click',e=>{const fx=e.target.closest('[data-fx]'),b0=e.target.closest('.pc[data-d]');
+ if(fx&&b0){const id=fx.dataset.fx;if(!admin&&self&&self.id!==id){openDay(b0.dataset.d);return}openDay(b0.dataset.d,id);if(admin&&!$('#sheet').hidden){$('#fName').value=id;helperOptions()}return}
  const b=e.target.closest('.pc[data-d]');if(b)openDay(b.dataset.d)});
 $('#prev').onclick=()=>{cur.setMonth(cur.getMonth()-1);render()};
 $('#next').onclick=()=>{cur.setMonth(cur.getMonth()+1);render()};
@@ -324,11 +386,18 @@ $('#close').onclick=closeSheet;$('#send').onclick=send;
 $('#sheet').addEventListener('click',e=>{
  if(e.target.id==='sheet')return closeSheet();
  const t=e.target.closest('button');if(!t)return;
- if(t.dataset.del){t.disabled=true;act(()=>call('deleteRequest',{id:t.dataset.del}))}
+ if(t.dataset.switch)return openId();
+ if(t.dataset.del){const r=reqs.find(x=>x.id===t.dataset.del);if(!r)return;const d=new Date(r.date+'T00:00');
+  if(!confirm(`${d.getMonth()+1}/${d.getDate()} ${st(r.staff).name}さんの ${MARK[r.level]||''} を取り消しますか？`))return;
+  t.disabled=true;act(()=>call('deleteRequest',{id:r.id}))}
  if(t.dataset.delev){t.disabled=true;act(()=>call('deleteEvent',{id:t.dataset.delev}))}
  if(t.dataset.flip){t.disabled=true;act(()=>call('flipRequest',{id:t.dataset.flip}))}
  if(t.dataset.edev){const e=events.find(x=>x.id===t.dataset.edev);closeSheet();loadEv(e)}
 });
+$('#sheet').addEventListener('change',e=>{const t=e.target;
+ if(t.dataset.help){const v=t.value,help=v.startsWith('ok:')?'ok':v,helper=v.startsWith('ok:')?v.slice(3):'';t.disabled=true;act(()=>call('updateHelp',{id:t.dataset.help,help,helper}))}
+ if(t.id==='fName')helperOptions(true);
+ if(t.name==='hp')lvChange()});
 $('#eHere').onclick=()=>{const k=sel;closeSheet();loadEv(null);setD('eStart',k);setD('eEnd',k)};
 ['eStart','eEnd'].forEach(id=>F(id).forEach((inp,n,a)=>{
  inp.addEventListener('input',()=>{inp.value=inp.value.replace(/\D/g,'');const v=inp.value;
@@ -343,7 +412,7 @@ $('#evList').addEventListener('click',e=>{const t=e.target.closest('button');if(
  if(t.dataset.edev)loadEv(events.find(x=>x.id===t.dataset.edev));
  if(t.dataset.delev){t.disabled=true;act(()=>call('deleteEvent',{id:t.dataset.delev}),$('#eMsg'))}});
 $('#eCancel').onclick=()=>loadEv(null);
-document.querySelectorAll('input[name=lv]').forEach(i=>i.addEventListener('change',()=>{const v=document.querySelector('input[name=lv]:checked').value;$('#timeBox').hidden=v!=='p'&&v!=='w';$('label[for=fTime]').textContent=v==='w'?'出られる時間':'いない時間';$('#fTime').placeholder=v==='w'?'時間だけなら（例：〜12時）。空欄なら1日':'例：17時〜外出、〜13時'}));
+document.querySelectorAll('input[name=lv]').forEach(i=>i.addEventListener('change',lvChange));
 $('#lockBar').addEventListener('change',e=>{if(e.target.id==='minIn'){const v=Math.max(1,Math.min(20,Math.round((+e.target.value||3)*2)/2));act(()=>call('setMinStaff',{v}))}});
 
 // ---------------------------------------------------------------- 月の確定
@@ -374,7 +443,9 @@ $('#staffList').addEventListener('change',e=>{const ds=e.target.dataset||{};
  if(ds.role)act(()=>call('updateStaff',{id:ds.role,field:'role',value:e.target.value}));
  if(ds.wt)act(()=>call('updateStaff',{id:ds.wt,field:'weight',value:+e.target.value}));
  if(ds.sf)act(()=>call('updateStaff',{id:ds.sf,field:'showFixed',value:e.target.checked}));
- if(ds.half)act(()=>call('updateStaff',{id:ds.half,field:'half',value:e.target.value.trim().slice(0,40)}))});
+ if(ds.half)act(()=>call('updateStaff',{id:ds.half,field:'half',value:e.target.value.trim().slice(0,40)}));
+ if(ds.pin){const v=e.target.value.trim();if(!/^\d{4}$/.test(v)){$('#status').textContent='暗証番号は4桁の数字にしてください。';return}
+  act(async()=>{await call('updateStaff',{id:ds.pin,field:'pin',value:v});$('#status').textContent=st(ds.pin).name+'さんの暗証番号を設定しました。'})}});
 $('#eSave').onclick=async()=>{const em=t=>$('#eMsg').textContent=t;
  const title=$('#eTitle').value.trim(),date=getD('eStart'),e2=getD('eEnd'),end=e2&&e2!=='!'?e2:date;
  if(!title)return em('予定の名前を入れてください。');if(!date||date==='!')return em('開始日を正しく入れてください（例：2026年12月30日）。');if(e2==='!')return em('終了日を正しく入れてください。');if(end<date)return em('終了日は開始日より後にしてください。');
@@ -389,10 +460,27 @@ $('#staffList').addEventListener('click',e=>{const t=e.target.closest('button');
  if(t.dataset.wk){const s=staff.find(x=>x.id===t.dataset.wk);if(!s)return;const i=+t.dataset.i,bd=baseDays(s);
   const nd=bd.includes(i)?bd.filter(x=>x!==i):[...bd,i].sort();act(()=>call('updateStaff',{id:s.id,field:'days',value:nd}))}});
 
+// ---------------------------------------------------------------- 本人確認（スタッフの4桁暗証番号）
+function openId(){$('#sheet').hidden=true;$('#idMsg').textContent='';$('#idPin').value='';
+ $('#idName').innerHTML='<option value="">選んでください</option>'+sorted().map(s=>`<option value="${esc(s.id)}"${self&&s.id===self.id?' selected':''}>${esc(s.name)}${s.hasPin?'':'（暗証番号が未設定）'}</option>`).join('');
+ $('#idSheet').hidden=false;$('#idName').focus()}
+async function idOk(){const id=$('#idName').value,v=$('#idPin').value.trim(),m=$('#idMsg');
+ if(!id)return m.textContent='名前を選んでください。';
+ if(!st(id).hasPin)return m.textContent='この人の暗証番号がまだ設定されていません。管理者に設定を頼んでください。';
+ if(!/^\d{4}$/.test(v))return m.textContent='暗証番号は4桁の数字です。';
+ const b=$('#idOk');b.disabled=true;m.textContent='';
+ try{await gas('apiVerifyStaff',id,v);setSelf({id,pin:v});selfLost=false;$('#idSheet').hidden=true;done();render();
+  if(pendingDay){const[k,fx]=pendingDay;pendingDay=null;openDay(k,fx&&self.id===fx?fx:null)}}
+ catch(e){m.textContent=errText(e)}
+ b.disabled=false}
+$('#idOk').onclick=idOk;$('#idPin').addEventListener('keydown',e=>{if(e.key==='Enter')idOk()});
+$('#idClose').onclick=()=>{$('#idSheet').hidden=true;pendingDay=null};
+$('#who').addEventListener('click',e=>{if(e.target.closest('[data-switch]'))openId()});
+
 // ---------------------------------------------------------------- 管理者ログイン（暗証番号）
 async function login(){const v=$('#pinIn').value.trim(),pm=$('#pinMsg');if(!v)return pm.textContent='暗証番号を入れてください。';
  const b=$('#pinBtn');b.disabled=true;pm.textContent='';
- try{const d=await gas('apiLoad',{device:me,pin:v});
+ try{const d=await gas('apiLoad',{device:me,pin:v,self});
   if(d.admin){pin=v;store.set('yanase-pin',v);$('#pinIn').value='';apply(d);$('#adminBox').open=false;window.scrollTo({top:0,behavior:'smooth'})}
   else pm.textContent='暗証番号が違います。'}
  catch(e){pm.textContent=errText(e)}
@@ -403,7 +491,7 @@ $('#pinOut').onclick=()=>{pin='';store.del('yanase-pin');admin=false;done();rend
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#sheet').hidden)closeSheet()});
 
 // ほかの人の入力を取り込む：画面に戻ったときと、開いている間は1分ごと（入力画面を開いている間は待つ）
-const busy=()=>!$('#sheet').hidden||!$('#rev').hidden;
+const busy=()=>!$('#sheet').hidden||!$('#rev').hidden||!$('#idSheet').hidden;
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!busy()&&Date.now()-lastLoad>15000)load(true)});
 setInterval(()=>{if(document.visibilityState==='visible'&&!busy()&&Date.now()-lastLoad>55000)load(true)},60000);
 

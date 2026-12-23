@@ -49,7 +49,7 @@ function makeGas() {
   const seedPath = path.join(SRC, 'Seed.gs');
   code += '\n' + (fs.existsSync(seedPath) ? fs.readFileSync(seedPath, 'utf8') : `const SEED_DATA=${JSON.stringify(sampleSeed())};`);
   // const はコンテキストに出ないので、関数を明示的に出す
-  code += '\n;this.__api={setup,importData,apiLoad,apiCall,exportData,readTable_};';
+  code += '\n;this.__api={setup,importData,apiLoad,apiCall,apiVerifyStaff,exportData,readTable_};';
   vm.runInContext(code, ctx);
   return { api: ctx.__api, sheets, cache };
 }
@@ -82,25 +82,42 @@ function sampleSeed() {
   ok(typeof seed.minStaff === 'number', 'minStaff が数値');
   let threw = false; try { g.api.importData(); } catch (e) { threw = true; } ok(threw, '2回目の importData は止まる');
 
-  // サーバー側の規則
-  const staff0 = seed.staff[0];
+  // サーバー側の規則（v1.1：本人の4桁暗証番号）
+  const staff0 = seed.staff[0], staff1 = seed.staff[1];
   const tryCall = (a, p, auth) => { try { g.api.apiCall(a, p, auth); return null; } catch (e) { return e.message; } };
-  ok(/火曜/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-02', level: 'x' }, { device: 'd1' }) || ''), '火曜は入れられない');
-  ok(/管理者/.test(tryCall('addStaff', { name: 'x' }, { device: 'd1', pin: '0000' }) || ''), '暗証番号違いは管理者操作できない');
-  ok(/確定の休み/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 'a' }, { device: 'd1' }) || ''), '確定休みは管理者のみ');
-  ok(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 'x' }, { device: 'd1' }) === null, 'スタッフが×を入れられる');
-  ok(/すでに/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 't' }, { device: 'd1' }) || ''), '同じ日・同じ人の2件目は止まる');
-  const rid = g.api.apiLoad({}).requests.find(r => r.date === '2027-02-03').id;
-  ok(/本人/.test(tryCall('deleteRequest', { id: rid }, { device: 'd2' }) || ''), '他人の端末からは取消できない');
-  ok(tryCall('deleteRequest', { id: rid }, { device: 'd1' }) === null, '本人の端末から取消できる');
-  g.cache.pinfail = '0';
+  const ADM = { device: 'adm', pin: '1234' };
+  ok(tryCall('updateStaff', { id: staff0.id, field: 'pin', value: '1111' }, ADM) === null, '管理者がスタッフの暗証番号を設定できる');
+  ok(tryCall('updateStaff', { id: staff1.id, field: 'pin', value: '0222' }, ADM) === null, '0で始まる暗証番号も設定できる');
+  ok(/4桁/.test(tryCall('updateStaff', { id: staff1.id, field: 'pin', value: '12' }, ADM) || ''), '4桁以外は止まる');
+  const L = g.api.apiLoad({});
+  ok(L.staff.every(s => !('pin' in s)) && L.staff.find(s => s.id === staff0.id).hasPin, '暗証番号そのものは画面に送らない');
+  ok(L.version === '1.1', 'バージョンが返る');
+  g.cache = g.cache || {};
+  ok(g.api.apiVerifyStaff(staff1.id, '0222') === true, '本人確認できる（0222）');
+  let vt = false; try { g.api.apiVerifyStaff(staff1.id, '0000'); } catch (e) { vt = /違います/.test(e.message); } ok(vt, '暗証番号違いは本人確認できない');
+  const S0 = { device: 'd1', self: { id: staff0.id, pin: '1111' } }, S1 = { device: 'd2', self: { id: staff1.id, pin: '0222' } };
+  ok(/本人確認/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 'x' }, { device: 'd1' }) || ''), '本人確認なしでは入れられない');
+  ok(/本人確認/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 'x' }, S1) || ''), '他人の名前では入れられない');
+  ok(/火曜/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-02', level: 'x' }, S0) || ''), '火曜は入れられない');
+  ok(/種類/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 'a' }, ADM) || ''), '確定の休み（a）はもう入れられない');
+  ok(/代わり/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 'x', help: 'ok' }, S0) || ''), 'OKなのに代わりの人なしは止まる');
+  ok(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 'x', help: 'ok', helper: staff1.id }, S0) === null, '本人が×＋出勤のお願いOKを入れられる');
+  ok(/すでに/.test(tryCall('addRequest', { staff: staff0.id, date: '2027-02-03', level: 't' }, S0) || ''), '同じ日・同じ人の2件目は止まる');
+  const r0 = g.api.apiLoad({}).requests.find(r => r.date === '2027-02-03');
+  ok(r0.help === 'ok' && r0.helper === staff1.id, '出勤のお願いが保存される');
+  ok(/本人/.test(tryCall('updateHelp', { id: r0.id, help: 'ng' }, S1) || ''), '他人は出勤のお願いを変えられない');
+  ok(tryCall('updateHelp', { id: r0.id, help: 'ng' }, S0) === null, '本人は出勤のお願いを変えられる');
+  ok(/本人/.test(tryCall('deleteRequest', { id: r0.id }, S1) || ''), '他人は取消できない');
+  ok(/本人/.test(tryCall('deleteRequest', { id: r0.id }, { device: 'd1', self: { id: staff0.id, pin: '9999' } }) || ''), '暗証番号が違うと取消できない');
+  ok(tryCall('deleteRequest', { id: r0.id }, S0) === null, '本人は取消できる');
+  Object.keys(g.cache).forEach(k => delete g.cache[k]);
 
   // ---- 画面 ----
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1100, height: 1400 } });
-  const errors = [];
+  const errors = [], dialogs = [];
   page.on('pageerror', e => errors.push(e.message));
-  page.on('dialog', d => d.accept());
+  page.on('dialog', d => { dialogs.push(d.message()); d.accept(); });
   await page.exposeFunction('__gas', (fn, args) => {
     try { return { ok: JSON.parse(JSON.stringify(g.api[fn](...args))) }; } catch (e) { return { err: e.message }; }
   });
@@ -111,36 +128,55 @@ function sampleSeed() {
       return (...a) => window.__gas(k, a).then(x => x.err ? f(new Error(x.err)) : s(x.ok));
     } }); return r; };
     window.google = { script: { get run() { return mk(); } } };
-    Date.now = (n => () => n)(new Date('2026-12-12T10:00:00+09:00').getTime());
   });
   await page.goto('file://' + path.join(SRC, 'index.html'));
-  await page.waitForFunction(() => document.querySelector('#status').textContent !== '読み込み中…');
-  // 12月へ
+  await page.waitForFunction(() => /^v1\.1/.test(document.querySelector('#ver').textContent));
+  ok(true, 'バージョン表示：' + await page.textContent('#ver'));
+  ok(/次の締め切り：\d+月分 /.test(await page.textContent('#deadline')), '締め切りの1行：' + await page.textContent('#deadline'));
+  ok(await page.$('.legend') === null, '凡例を消した');
   const goto = async label => { for (let i = 0; i < 24 && (await page.textContent('#mon')) !== label; i++) await page.click((await page.textContent('#mon')) < label ? '#next' : '#prev'); };
   await goto('2026年12月');
-  const chips = await page.$$eval('#cal .chip', a => a.length);
-  ok(chips > 0, `カレンダーに希望が表示される（${chips}個）`);
+  ok(await page.$$eval('#cal .chip.ok', a => a.filter(c => /[×△]$/.test(c.textContent)).length) > 0, '確定した休みも×・△のまま塗りつぶし');
+  ok(await page.$$eval('#cal .chip:not(.fx)', a => a.every(c => !/休$/.test(c.textContent) || /社長/.test(c.textContent))), '「休」になっているのは以前の確定休み（a）だけ');
+  ok(await page.$$eval('.pc.warn', a => a.length) === 0, '赤い背景（社員の重なり）なし');
   await page.screenshot({ path: path.join(OUT, 'staff-dec.png'), fullPage: true });
 
-  // スタッフとして1月に×を入れて取り消す
+  // 本人確認 → 1月に×（出勤のお願いOK）→ 取消
   await goto('2027年1月');
   await page.click('.pc.l0[data-d="2027-01-14"]');
-  await page.selectOption('#fName', { index: 1 });
+  ok(!(await page.isHidden('#idSheet')), '本人確認前に日付を押すと本人確認が出る');
+  await page.selectOption('#idName', staff0.id); await page.fill('#idPin', '0000'); await page.click('#idOk');
+  await page.waitForFunction(() => document.querySelector('#idMsg').textContent);
+  ok(/違います/.test(await page.textContent('#idMsg')), '暗証番号違いは本人確認できない（画面）');
+  await page.fill('#idPin', '1111'); await page.click('#idOk');
+  await page.waitForFunction(() => !document.querySelector('#sheet').hidden);
+  ok(/さんとして入力中/.test(await page.textContent('#nameSelf')) && await page.isHidden('#nameAdmin'), '名前は本人に固定（選ぶ欄なし）');
+  ok(!(await page.isHidden('#helpBox')), '×を選ぶと出勤のお願い欄が出る');
+  await page.check('input[name=hp][value=ok]');
+  await page.selectOption('#fHelper', staff1.id);
   await page.click('#send');
   await page.waitForFunction(() => document.querySelector('#sheet').hidden);
-  ok(await page.$('.pc.l2[data-d="2027-01-14"] .chip.x, .pc.l3[data-d="2027-01-14"] .chip.x, .pc.l4[data-d="2027-01-14"] .chip.x') !== null, '×を出すとカレンダーに出る');
+  ok(await page.$('[data-d="2027-01-14"] .hm.ok') !== null, 'カレンダーの×の横に「✓名前」');
+  ok(await page.$('[data-d="2027-01-14"] .chip.pd') !== null, '未確定は太い枠線');
   await page.click('.pc.l0[data-d="2027-01-14"]');
-  ok(await page.$('#sList [data-del]') !== null, '自分の希望には取消ボタンがある');
+  await page.selectOption('#sList [data-help]', 'ng');
+  await page.waitForFunction(() => document.querySelector('[data-d="2027-01-14"] .hm.ng'));
+  ok(true, 'あとから出勤のお願いを「ダメ」にでき「!」が出る');
   await page.click('#sList [data-del]');
   await page.waitForFunction(() => !document.querySelector('#sList [data-del]'));
+  ok(dialogs.some(m => /1\/14 .+さんの × を取り消しますか？/.test(m)), '取消の確認：' + dialogs[dialogs.length - 1]);
   await page.click('#close');
-  // 部分休み（時間なし）はエラー
-  await page.click('.pc.l0[data-d="2027-01-15"]');
-  await page.selectOption('#fName', { index: 1 });
-  await page.check('input[name=lv][value=p]');
-  await page.click('#send');
-  ok(/時間/.test(await page.textContent('#msg')), '一部いない＋時間なしは止まる');
+  // 他人の希望には取消ボタンなし
+  g.api.apiCall('addRequest', { staff: staff1.id, date: '2027-01-21', level: 't' }, S1);
+  await page.click('#reload'); await page.waitForTimeout(200);
+  await page.click('.pc.l0[data-d="2027-01-21"]');
+  ok(await page.$('#sList [data-del]') === null, '他人の希望には取消ボタンがない');
+  ok(await page.$('input[name=lv][value=a]') === null, '「確定の休みを入れる」がない');
   await page.click('#close');
+  // 切り替え
+  await page.click('#who [data-switch]');
+  ok(!(await page.isHidden('#idSheet')), '「別の人に切り替え」で本人確認が出る');
+  await page.click('#idClose');
 
   // 管理者ログイン
   await page.click('#adminSum');
@@ -150,8 +186,16 @@ function sampleSeed() {
   await page.fill('#pinIn', '5678'); await page.click('#pinBtn');
   await page.waitForFunction(() => !document.querySelector('#staffBox').hidden);
   ok(true, '2つ目の暗証番号でも管理者になれる');
+  // 管理者は名前を選べて、他人の希望も取り消せる
+  await page.click('.pc.l0[data-d="2027-01-21"]');
+  ok(!(await page.isHidden('#nameAdmin')), '管理者は名前を選べる');
+  ok(await page.$('#sList [data-del]') !== null, '管理者は他人の希望も取り消せる');
+  await page.selectOption('#fName', { index: 3 });
+  await page.check('input[name=lv][value=t]');
+  await page.click('#send');
+  await page.waitForFunction(() => document.querySelector('#sheet').hidden);
 
-  // 予定の追加（自動カーソル移動・終了日の追従）
+  // 予定の追加
   await page.fill('#eTitle', '初売り');
   await page.click('#eStart input.y');
   await page.keyboard.type('20270125');
@@ -160,32 +204,29 @@ function sampleSeed() {
   await page.waitForFunction(() => document.querySelector('#eMsg').textContent);
   ok(/保存しました/.test(await page.textContent('#eMsg')), '会社の予定を保存できる');
 
-  // 1月に△を入れて確定 → 出勤にする
-  await page.click('.pc.l0[data-d="2027-01-16"]');
-  await page.selectOption('#fName', { index: 3 });
-  await page.check('input[name=lv][value=t]');
-  await page.click('#send');
-  await page.waitForFunction(() => document.querySelector('#sheet').hidden);
+  // 確定：△の片方を出勤に
   await page.click('#lockBtn');
-  ok(await page.$$eval('#rList [data-rv]', a => a.length) === 2, '確定画面に△が1件出る');
+  const nrv = await page.$$eval('#rList [data-rv]', a => a.length);
+  ok(nrv === 4, `確定画面に△が2件出る（${nrv / 2}件）`);
   await page.click('#rList [data-v="no"]');
   await page.click('#rOk');
   await page.waitForFunction(() => document.querySelector('#rev').hidden);
   ok(/確定済み/.test(await page.textContent('#lockBar')), '月を確定できる');
-  ok(await page.$('.chip.t.no') !== null, '出勤にした△は「出△」');
+  ok(await page.$('.chip.no') !== null, '出勤にした△は「出△」');
+  ok(await page.$$eval('#cal .chip.ok', a => a.some(c => /△$/.test(c.textContent))), '休みにした△は塗りつぶしの△');
   await page.screenshot({ path: path.join(OUT, 'admin-jan.png'), fullPage: true });
-  // 解除
   await page.click('#lockBtn');
   await page.waitForFunction(() => /まだ確定/.test(document.querySelector('#lockBar').textContent));
   ok(true, '確定を解除できる');
 
-  // スタッフ登録
+  // スタッフ登録と暗証番号
   await page.fill('#sName', 'テスト'); await page.click('#sAdd');
   await page.waitForFunction(() => /テスト/.test(document.querySelector('#staffList').textContent));
   ok(true, 'スタッフを追加できる');
-  await page.click('#staffList .srow:last-child [data-wk][data-i="3"]');
-  await page.waitForFunction(() => document.querySelector('#staffList .srow:last-child [data-i="3"]').classList.contains('on') === false);
-  ok(true, '出勤曜日を切り替えられる');
+  await page.fill('#staffList .srow:last-child [data-pin]', '4321');
+  await page.press('#staffList .srow:last-child [data-pin]', 'Tab');
+  await page.waitForFunction(() => /暗証番号を設定しました/.test(document.querySelector('#status').textContent));
+  ok(/設定済み/.test(await page.getAttribute('#staffList .srow:last-child [data-pin]', 'placeholder')), 'スタッフ登録で暗証番号を設定できる（画面には出ない）');
   await page.click('#staffList .srow:last-child [data-delstaff]');
   await page.waitForFunction(() => !/テスト/.test(document.querySelector('#staffList').textContent));
   ok(true, 'スタッフを削除できる');
@@ -196,6 +237,8 @@ function sampleSeed() {
   await page.click('#adminSum');
   await page.click('#pinOut');
   ok(await page.$('#staffBox[hidden]') !== null, '管理者をやめると管理画面が消える');
+  ok(/さんとして入力中/.test(await page.textContent('#who')), '管理者ログインの前後で本人の記憶が消えない');
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: path.join(OUT, 'phone-dec.png'), fullPage: false });
 
   ok(errors.length === 0, 'ページのエラーなし' + (errors.length ? '：' + errors.join(' / ') : ''));
