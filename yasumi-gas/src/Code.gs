@@ -16,8 +16,8 @@ const APP_TITLE = 'ヤナセ 休み希望';
 
 // バージョンはここ1か所で管理する（大きな変更 1.0→2.0／通常の修正 1.0→1.1／小さな直し 1.1→1.1.1）。
 // 更新したら CHANGELOG.md にも書き、デプロイの説明欄にも同じ内容を1行で書く。
-const APP_VERSION = '1.1';
-const APP_UPDATED = '2026-12-23';
+const APP_VERSION = '1.2';
+const APP_UPDATED = '2026-12-25';
 
 const SHEETS = {
   staff: ['id', 'name', 'role', 'order', 'days', 'weight', 'half', 'showFixed', 'at', 'pin', 'key'],

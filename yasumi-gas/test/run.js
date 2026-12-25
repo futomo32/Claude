@@ -91,7 +91,7 @@ function sampleSeed() {
   ok(/4桁/.test(tryCall('updateStaff', { id: staff1.id, field: 'pin', value: '12' }, ADM) || ''), '4桁以外は止まる');
   const L = g.api.apiLoad({});
   ok(L.staff.every(s => !('pin' in s)) && L.staff.find(s => s.id === staff0.id).hasPin, '暗証番号そのものは画面に送らない');
-  ok(L.version === '1.1', 'バージョンが返る');
+  ok(L.version === '1.2', 'バージョンが返る');
   g.cache = g.cache || {};
   ok(g.api.apiVerifyStaff(staff1.id, '0222') === true, '本人確認できる（0222）');
   let vt = false; try { g.api.apiVerifyStaff(staff1.id, '0000'); } catch (e) { vt = /違います/.test(e.message); } ok(vt, '暗証番号違いは本人確認できない');
@@ -134,7 +134,7 @@ function sampleSeed() {
   };
   await bridge(page);
   await page.goto('file://' + path.join(SRC, 'index.html'));
-  await page.waitForFunction(() => /^v1\.1/.test(document.querySelector('#ver').textContent));
+  await page.waitForFunction(() => /^v1\.2/.test(document.querySelector('#ver').textContent));
   ok(true, 'バージョン表示：' + await page.textContent('#ver'));
   ok(/次の締め切り：\d+月分 /.test(await page.textContent('#deadline')), '締め切りの1行：' + await page.textContent('#deadline'));
   ok(await page.$('.legend') === null, '凡例を消した');
