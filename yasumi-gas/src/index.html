@@ -174,6 +174,10 @@ select,input[type=text],input[type=password]{width:100%;min-height:44px;font:inh
 <div class="msg" id="idMsg"></div>
 <div class="row"><button class="btn" id="idClose">閉じる</button><button class="btn pri" id="idOk">この名前で使う</button></div></div></div>
 
+<div class="sheetbg" id="cf" hidden style="z-index:12"><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="cfMsg">
+<p id="cfMsg" style="font-size:18px;font-weight:700;margin:4px 0 8px"></p>
+<div class="row"><button class="btn" id="cfNo">やめる</button><button class="btn pri" id="cfYes">OK</button></div></div></div>
+
 <div class="sheetbg" id="rev" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rTitle">
 <h3 id="rTitle"></h3><p class="tag" style="margin:0 0 8px">△の希望を1件ずつ「休み」か「出勤」に決めてください。×の希望はすべて休みとして確定します。</p>
 <ul id="rList"></ul><div class="msg" id="rMsg"></div>
@@ -373,8 +377,13 @@ async function send(){
  catch(e){msg(errText(e))}
  b.disabled=false;b.textContent='希望を出す';
 }
+// 確認画面（ブラウザ標準の confirm はGASの中では出ないことがあるので、画面の中に出す）
+function ask(text,yes){return new Promise(res=>{$('#cfMsg').textContent=text;$('#cfYes').textContent=yes||'OK';$('#cf').hidden=false;
+ const end=v=>{$('#cf').hidden=true;$('#cfYes').onclick=$('#cfNo').onclick=null;askEnd=null;res(v)};askEnd=end;
+ $('#cfYes').onclick=()=>end(true);$('#cfNo').onclick=()=>end(false);$('#cfYes').focus()})}
+let askEnd=null;
 // 画面のどこから押したかに合わせて、エラーを出す場所を選ぶ
-async function act(fn,where){try{await fn()}catch(e){const t=errText(e);if(where)where.textContent=t;else if(!$('#sheet').hidden)msg(t);else $('#status').textContent=t}}
+async function act(fn,where){try{await fn()}catch(e){const t=errText(e);if(where)where.textContent=t;else if(!$('#sheet').hidden){msg(t);$('#msg').scrollIntoView({block:'nearest'})}else $('#status').textContent=t}}
 
 $('#cal').addEventListener('click',e=>{const fx=e.target.closest('[data-fx]'),b0=e.target.closest('.pc[data-d]');
  if(fx&&b0){const id=fx.dataset.fx;if(!admin&&self&&self.id!==id){openDay(b0.dataset.d);return}openDay(b0.dataset.d,id);if(admin&&!$('#sheet').hidden){$('#fName').value=id;helperOptions()}return}
@@ -388,8 +397,8 @@ $('#sheet').addEventListener('click',e=>{
  const t=e.target.closest('button');if(!t)return;
  if(t.dataset.switch)return openId();
  if(t.dataset.del){const r=reqs.find(x=>x.id===t.dataset.del);if(!r)return;const d=new Date(r.date+'T00:00');
-  if(!confirm(`${d.getMonth()+1}/${d.getDate()} ${st(r.staff).name}さんの ${MARK[r.level]||''} を取り消しますか？`))return;
-  t.disabled=true;act(()=>call('deleteRequest',{id:r.id}))}
+  ask(`${d.getMonth()+1}/${d.getDate()} ${st(r.staff).name}さんの ${MARK[r.level]||''} を取り消しますか？`,'取り消す').then(yes=>{
+   if(!yes)return;t.disabled=true;t.textContent='取消中…';act(()=>call('deleteRequest',{id:r.id}))})}
  if(t.dataset.delev){t.disabled=true;act(()=>call('deleteEvent',{id:t.dataset.delev}))}
  if(t.dataset.flip){t.disabled=true;act(()=>call('flipRequest',{id:t.dataset.flip}))}
  if(t.dataset.edev){const e=events.find(x=>x.id===t.dataset.edev);closeSheet();loadEv(e)}
@@ -456,7 +465,7 @@ $('#eSave').onclick=async()=>{const em=t=>$('#eMsg').textContent=t;
 $('#sAdd').onclick=()=>{const name=$('#sName').value.trim();if(!name)return;
  act(async()=>{await call('addStaff',{name:name.slice(0,12),role:$('#sRole').value});$('#sName').value=''})};
 $('#staffList').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;const id=t.dataset.delstaff;
- if(id){const s=staff.find(x=>x.id===id);if(confirm(`${s?s.name:''}さんを削除しますか？（入っている休み希望は「削除済み」と表示されます）`))act(()=>call('deleteStaff',{id}))}
+ if(id){const s=staff.find(x=>x.id===id);ask(`${s?s.name:''}さんを削除しますか？（入っている休み希望は「削除済み」と表示されます）`,'削除する').then(yes=>{if(yes)act(()=>call('deleteStaff',{id}))})}
  if(t.dataset.wk){const s=staff.find(x=>x.id===t.dataset.wk);if(!s)return;const i=+t.dataset.i,bd=baseDays(s);
   const nd=bd.includes(i)?bd.filter(x=>x!==i):[...bd,i].sort();act(()=>call('updateStaff',{id:s.id,field:'days',value:nd}))}});
 
@@ -488,10 +497,11 @@ async function login(){const v=$('#pinIn').value.trim(),pm=$('#pinMsg');if(!v)re
 $('#pinBtn').onclick=login;$('#pinIn').addEventListener('keydown',e=>{if(e.key==='Enter')login()});
 $('#pinOut').onclick=()=>{pin='';store.del('yanase-pin');admin=false;done();render();$('#adminBox').open=false};
 
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#sheet').hidden)closeSheet()});
+document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(askEnd)return askEnd(false);if(!$('#sheet').hidden)closeSheet()});
+$('#cf').addEventListener('click',e=>{if(e.target.id==='cf'&&askEnd)askEnd(false)});
 
 // ほかの人の入力を取り込む：画面に戻ったときと、開いている間は1分ごと（入力画面を開いている間は待つ）
-const busy=()=>!$('#sheet').hidden||!$('#rev').hidden||!$('#idSheet').hidden;
+const busy=()=>!$('#sheet').hidden||!$('#rev').hidden||!$('#idSheet').hidden||!$('#cf').hidden;
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!busy()&&Date.now()-lastLoad>15000)load(true)});
 setInterval(()=>{if(document.visibilityState==='visible'&&!busy()&&Date.now()-lastLoad>55000)load(true)},60000);
 

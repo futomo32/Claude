@@ -163,8 +163,15 @@ function sampleSeed() {
   await page.waitForFunction(() => document.querySelector('[data-d="2027-01-14"] .hm.ng'));
   ok(true, 'あとから出勤のお願いを「ダメ」にでき「!」が出る');
   await page.click('#sList [data-del]');
+  await page.waitForSelector('#cf:not([hidden])');
+  const cfm = await page.textContent('#cfMsg');
+  ok(/^1\/14 .+さんの × を取り消しますか？$/.test(cfm), '取消の確認（画面の中）：' + cfm);
+  await page.click('#cfNo');
+  ok(await page.$('#sList [data-del]') !== null, '「やめる」なら消えない');
+  await page.click('#sList [data-del]');
+  await page.click('#cfYes');
   await page.waitForFunction(() => !document.querySelector('#sList [data-del]'));
-  ok(dialogs.some(m => /1\/14 .+さんの × を取り消しますか？/.test(m)), '取消の確認：' + dialogs[dialogs.length - 1]);
+  ok(true, '「取り消す」で消える');
   await page.click('#close');
   // 他人の希望には取消ボタンなし
   g.api.apiCall('addRequest', { staff: staff1.id, date: '2027-01-21', level: 't' }, S1);
@@ -228,6 +235,7 @@ function sampleSeed() {
   await page.waitForFunction(() => /暗証番号を設定しました/.test(document.querySelector('#status').textContent));
   ok(/設定済み/.test(await page.getAttribute('#staffList .srow:last-child [data-pin]', 'placeholder')), 'スタッフ登録で暗証番号を設定できる（画面には出ない）');
   await page.click('#staffList .srow:last-child [data-delstaff]');
+  await page.click('#cfYes');
   await page.waitForFunction(() => !/テスト/.test(document.querySelector('#staffList').textContent));
   ok(true, 'スタッフを削除できる');
 
@@ -241,6 +249,7 @@ function sampleSeed() {
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: path.join(OUT, 'phone-dec.png'), fullPage: false });
 
+  ok(dialogs.length === 0, 'ブラウザ標準の確認画面（confirm）を使っていない');
   ok(errors.length === 0, 'ページのエラーなし' + (errors.length ? '：' + errors.join(' / ') : ''));
   await browser.close();
   console.log(fails.length ? `\n${fails.length}件 NG` : '\nすべてOK');
