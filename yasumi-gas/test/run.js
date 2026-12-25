@@ -8,7 +8,7 @@ fs.mkdirSync(OUT, { recursive: true });
 // ---- GAS の模擬 ----
 function makeGas() {
   const sheets = {};
-  const props = { ADMIN_PIN: '1234,5678' };
+  const props = { ADMIN_PIN: '1234,5678', APP_URL: 'https://script.google.com/macros/s/PROD/exec' };
   const cache = {};
   const mkSheet = name => {
     const data = []; // 2次元配列（文字列）
@@ -118,6 +118,7 @@ function sampleSeed() {
   const errors = [], dialogs = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => { dialogs.push(d.message()); d.accept(); });
+  const bridge = async page => {
   await page.exposeFunction('__gas', (fn, args) => {
     try { return { ok: JSON.parse(JSON.stringify(g.api[fn](...args))) }; } catch (e) { return { err: e.message }; }
   });
@@ -127,8 +128,11 @@ function sampleSeed() {
       if (k === 'withFailureHandler') return h => (f = h, r);
       return (...a) => window.__gas(k, a).then(x => x.err ? f(new Error(x.err)) : s(x.ok));
     } }); return r; };
-    window.google = { script: { get run() { return mk(); } } };
+    const q = new URLSearchParams(location.search), parameter = {}; q.forEach((v, k) => parameter[k] = v);
+    window.google = { script: { get run() { return mk(); }, url: { getLocation: cb => setTimeout(() => cb({ parameter }), 0) } } };
   });
+  };
+  await bridge(page);
   await page.goto('file://' + path.join(SRC, 'index.html'));
   await page.waitForFunction(() => /^v1\.1/.test(document.querySelector('#ver').textContent));
   ok(true, 'バージョン表示：' + await page.textContent('#ver'));
@@ -141,15 +145,32 @@ function sampleSeed() {
   ok(await page.$$eval('.pc.warn', a => a.length) === 0, '赤い背景（社員の重なり）なし');
   await page.screenshot({ path: path.join(OUT, 'staff-dec.png'), fullPage: true });
 
+  // ① 固休は「名前の1文字目＋固」
+  ok(await page.$$eval('#cal .chip.fx', a => a.length > 0 && a.every(c => /^.固$/.test(c.textContent))), '固休の札が「三固」の形：' + await page.textContent('#cal .chip.fx'));
+  // ② 日付の画面：本人確認していなくても、その日の全員の状況が見られる
+  await page.click('.pc.l0[data-d="2026-12-12"]');
+  ok(!(await page.isHidden('#sheet')) && await page.isHidden('#idSheet'), '本人確認なしでも日付の画面が開く（見るだけ）');
+  ok(!(await page.isHidden('#viewOnly')) && await page.isHidden('#form'), '見るだけのときは入力欄を出さない');
+  const rows = await page.$$eval('#sList li.sr', a => a.map(li => li.textContent));
+  ok(rows.length === seed.staff.length, `全員の状況が出る（${rows.length}人）：` + rows.join(' | '));
+  ok(/出勤予定.*人/.test(await page.textContent('#sList li.hd')), '一番上に出勤予定の人数：' + await page.textContent('#sList li.hd'));
+  ok(await page.$$eval('#sList li.sr .sn', a => a.map(x => x.textContent).join(',')) === seed.staff.slice().sort((a, b) => a.order - b.order).map(s => s.name).join(','), 'スタッフ登録の順に並ぶ');
+  ok(rows.some(r => /確定/.test(r)), '確定済みかどうかが分かる');
+  await page.click('#close');
+  await page.click('.pc.l0[data-d="2026-12-06"]');
+  ok(/耳つぼ.*パートさん出勤/.test(await page.textContent('#sList')), '会社の予定とコメントが出る');
+  await page.click('#close');
+
   // 本人確認 → 1月に×（出勤のお願いOK）→ 取消
   await goto('2027年1月');
   await page.click('.pc.l0[data-d="2027-01-14"]');
-  ok(!(await page.isHidden('#idSheet')), '本人確認前に日付を押すと本人確認が出る');
+  await page.click('#viewOnly [data-switch]');
+  ok(!(await page.isHidden('#idSheet')), '「名前と暗証番号を入れる」で本人確認が出る');
   await page.selectOption('#idName', staff0.id); await page.fill('#idPin', '0000'); await page.click('#idOk');
   await page.waitForFunction(() => document.querySelector('#idMsg').textContent);
   ok(/違います/.test(await page.textContent('#idMsg')), '暗証番号違いは本人確認できない（画面）');
   await page.fill('#idPin', '1111'); await page.click('#idOk');
-  await page.waitForFunction(() => !document.querySelector('#sheet').hidden);
+  await page.waitForFunction(() => document.querySelector('#idSheet').hidden && !document.querySelector('#form').hidden);
   ok(/さんとして入力中/.test(await page.textContent('#nameSelf')) && await page.isHidden('#nameAdmin'), '名前は本人に固定（選ぶ欄なし）');
   ok(!(await page.isHidden('#helpBox')), '×を選ぶと出勤のお願い欄が出る');
   await page.check('input[name=hp][value=ok]');
@@ -234,6 +255,18 @@ function sampleSeed() {
   await page.press('#staffList .srow:last-child [data-pin]', 'Tab');
   await page.waitForFunction(() => /暗証番号を設定しました/.test(document.querySelector('#status').textContent));
   ok(/設定済み/.test(await page.getAttribute('#staffList .srow:last-child [data-pin]', 'placeholder')), 'スタッフ登録で暗証番号を設定できる（画面には出ない）');
+  // ③ 専用URL：作る → コピー → 作り直す
+  await page.click('#staffList .srow:last-child [data-mkkey]');
+  await page.waitForSelector('#staffList .srow:last-child [data-url]');
+  const u1 = await page.inputValue('#staffList .srow:last-child [data-url]');
+  ok(/^https:\/\/script\.google\.com\/macros\/s\/PROD\/exec\?k=[0-9a-f]{40}$/.test(u1), '専用URLが作られる：' + u1.slice(0, 60) + '…');
+  await page.click('#staffList .srow:last-child [data-copy]');
+  await page.waitForFunction(() => /コピー/.test(document.querySelector('#status').textContent));
+  ok(true, 'コピーボタン：' + await page.textContent('#status'));
+  await page.click('#staffList .srow:last-child [data-again]');
+  await page.click('#cfYes');
+  await page.waitForFunction(u => document.querySelector('#staffList .srow:last-child [data-url]').value !== u, u1);
+  ok(true, 'URLを作り直すと合言葉が変わる');
   await page.click('#staffList .srow:last-child [data-delstaff]');
   await page.click('#cfYes');
   await page.waitForFunction(() => !/テスト/.test(document.querySelector('#staffList').textContent));
@@ -249,6 +282,31 @@ function sampleSeed() {
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: path.join(OUT, 'phone-dec.png'), fullPage: false });
 
+  // ③ 専用URLで開くと、その人として自動で入る（名前・暗証番号なし）。作り直すと古いURLは使えない
+  g.api.apiCall('makeKey', { id: staff1.id }, ADM);
+  const key1 = g.api.readTable_('staff').find(s => s.id === staff1.id).key;
+  const p2 = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  p2.on('pageerror', e => errors.push(e.message));
+  await bridge(p2);
+  await p2.goto('file://' + path.join(SRC, 'index.html') + '?k=' + key1);
+  await p2.waitForFunction(() => /さんとして入力中/.test(document.querySelector('#who').textContent));
+  ok(new RegExp(staff1.name + 'さんとして入力中（専用URL）').test(await p2.textContent('#who')), '専用URLで自動ログイン：' + await p2.textContent('#who'));
+  await p2.click('#next'); await p2.click('#next');
+  const d2 = await p2.$eval('.pc.l0[data-d$="-10"]', b => b.dataset.d);
+  await p2.click(`.pc.l0[data-d="${d2}"]`);
+  ok(await p2.isHidden('#viewOnly') && !(await p2.isHidden('#form')), '専用URLならすぐ入力できる');
+  await p2.check('input[name=lv][value=t]'); await p2.click('#send');
+  await p2.waitForFunction(() => document.querySelector('#sheet').hidden);
+  ok(g.api.readTable_('requests').some(r => r.staff === staff1.id && r.date === d2), '専用URLで希望を出せる');
+  g.api.apiCall('makeKey', { id: staff1.id }, ADM);
+  await p2.reload();
+  await p2.waitForFunction(() => /使えなくなっています|やり直して/.test(document.querySelector('#status').textContent));
+  ok(!/さんとして入力中/.test(await p2.textContent('#who')), '作り直した後の古いURLでは入れない：' + await p2.textContent('#status'));
+  await p2.screenshot({ path: path.join(OUT, 'phone-key.png') });
+  // 見るだけの日付画面（スマホ）
+  for (let i = 0; i < 24 && (await p2.textContent('#mon')) !== '2026年12月'; i++) await p2.click((await p2.textContent('#mon')) < '2026年12月' ? '#next' : '#prev');
+  await p2.click('.pc.l0[data-d="2026-12-12"]');
+  await p2.screenshot({ path: path.join(OUT, 'phone-day.png') });
   ok(dialogs.length === 0, 'ブラウザ標準の確認画面（confirm）を使っていない');
   ok(errors.length === 0, 'ページのエラーなし' + (errors.length ? '：' + errors.join(' / ') : ''));
   await browser.close();

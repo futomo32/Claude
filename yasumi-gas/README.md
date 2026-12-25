@@ -103,3 +103,7 @@ NODE_PATH=$(npm root -g) node test/run.js
 ## データの控え
 
 エディタで `exportData` を実行すると、data.json と同じ形のJSONがログに出ます。
+
+## 専用URL（12/25 追加）
+- Apps Script エディタの「プロジェクトの設定」→「スクリプト プロパティ」に `APP_URL` を追加し、本番のURL（…/exec）を入れる。
+- 管理者画面のスタッフ登録で「専用URLを作る」→「コピー」して本人にだけ送る。流出したら「URLを作り直す」。

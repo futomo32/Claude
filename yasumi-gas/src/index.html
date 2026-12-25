@@ -100,6 +100,13 @@ body{padding-bottom:120px}
 .dl{font-size:15px;font-weight:700;margin:10px 0 6px}
 .ver{text-align:center;color:var(--mute);font-size:12px;margin:0 0 12px}
 .srow .pin{grid-column:1/-1;min-height:40px;font-size:15px}
+.srow .url{grid-column:1/-1;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.srow .url input{flex:1 1 14em;min-height:36px;font-size:13px;color:var(--mute)}
+.sheet li.hd{font-size:16px;font-weight:700;gap:10px}
+.sheet li.sr{gap:6px 10px}
+.sn{font-weight:700;min-width:5.5em}.sn.r0{color:var(--r0)}.sn.r1{color:var(--r1)}.sn.r2{color:var(--r2)}
+.ss{font-size:14px;font-weight:700}.ss.off{color:var(--mute);font-weight:400}.ss.rest{color:var(--warn)}.ss.part{color:var(--ev)}
+.kt{font-size:12px;border:1px solid var(--line);border-radius:6px;padding:0 6px;color:var(--mute)}.kt.ok{border-color:var(--ok);color:var(--ok)}
 .hsel{width:auto;min-height:36px;font-size:14px;padding:0 8px}
 .lock{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px}
 .lock b{color:var(--ok)}
@@ -115,7 +122,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .over{color:var(--warn);font-weight:700}
 .rules{color:var(--mute);font-size:14px;margin:10px 0 0}
 .sheetbg{position:fixed;inset:0;background:#0007;display:flex;align-items:flex-end;justify-content:center;z-index:9}
-.sheetbg[hidden]{display:none}
+[hidden]{display:none!important}
 .sheet{background:var(--bg);width:min(560px,100%);max-height:90vh;overflow:auto;border-radius:16px 16px 0 0;padding:20px max(4vw,16px) 28px}
 @media(min-width:700px){.sheetbg{align-items:center}.sheet{border-radius:16px}}
 .sheet h3{font-size:24px;margin:0 0 8px}
@@ -167,7 +174,7 @@ select,input[type=text],input[type=password]{width:100%;min-height:44px;font:inh
 
 <div class="band" style="padding-top:0"><p class="ver" id="ver"></p></div>
 
-<div class="sheetbg" id="idSheet" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="idTitle">
+<div class="sheetbg" id="idSheet" hidden style="z-index:11"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="idTitle">
 <h3 id="idTitle">本人確認</h3><p class="tag" style="margin:0">名前と暗証番号（4桁）を入れてください。このスマホが覚えるので、次からは入れなくて大丈夫です。暗証番号は管理者から聞いてください。</p>
 <label class="f" for="idName">名前</label><select id="idName"></select>
 <label class="f" for="idPin">暗証番号（4桁）</label><input type="password" id="idPin" inputmode="numeric" maxlength="4" autocomplete="off">
@@ -184,7 +191,8 @@ select,input[type=text],input[type=password]{width:100%;min-height:44px;font:inh
 <div class="row"><button class="btn" id="rClose">やめる</button><button class="btn pri" id="rOk">この内容で確定する</button></div></div></div>
 <div class="sheetbg" id="sheet" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sTitle">
 <h3 id="sTitle"></h3><ul id="sList"></ul>
-<div id="form">
+<div id="viewOnly" class="who" hidden><span class="tag">見るだけの表示です。休み希望を出すには、はじめに名前と暗証番号を入れてください。</span><button class="sm" data-switch="1">名前と暗証番号を入れる</button></div>
+<div id="form"><h4 style="margin:14px 0 0;font-size:16px">休み希望を出す</h4>
 <div id="nameAdmin"><label class="f" for="fName">名前（管理者は全員分を入力できます）</label><select id="fName"></select></div>
 <div id="nameSelf" class="who" style="margin-top:6px"></div>
 <label class="f">希望の強さ</label>
@@ -222,6 +230,7 @@ const ord=s=>s.order??999,sorted=()=>[...staff].sort((a,b)=>ord(a)-ord(b)||(a.at
 const st=id=>staff.find(s=>s.id===id)||{name:'（削除済み）',role:''};
 const isWE=k=>{const w=new Date(k+'T00:00').getDay();return w===0||w===6};
 const RC={'パート':'r0','社員':'r1','経営者':'r2'};
+const ini=n=>[...String(n||'')][0]||'';
 const MARK={x:'×',t:'△',p:'一部いない',w:'出勤できる',a:'休'};
 const chip=r=>{const s=st(r.staff),n=esc(s.name),rc=RC[s.role]||'r1';
  if(r.level==='w')return `<span class="chip w ${rc}"><span class="nm">${n}</span>出${esc(r.time||'')}</span>`;
@@ -257,10 +266,13 @@ const curMk=()=>cur.getFullYear()+'-'+pad(cur.getMonth()+1);
 function gas(fn,...args){return new Promise((ok,ng)=>{
  if(!(window.google&&google.script&&google.script.run))return ng(new Error('この画面はGoogle Apps Scriptのウェブアプリとして開いてください。'));
  google.script.run.withSuccessHandler(ok).withFailureHandler(e=>ng(e instanceof Error?e:new Error(String(e&&e.message||e))))[fn](...args)})}
-const auth=()=>({device:me,pin,self});
+let urlKey=null,keyBad=false,appUrl=''; // 専用URL（…/exec?k=合言葉）で開いたときの合言葉
+const auth=()=>({device:me,pin,self,key:urlKey});
 function apply(d){if(!d)return;staff=d.staff||[];reqs=d.requests||[];events=d.events||[];months=d.months||[];minStaff=+d.minStaff||3.5;
  if(pin&&!d.admin){pin='';store.del('yanase-pin')}
  if(self&&d.selfOk===false){setSelf(null);selfLost=true}
+ if(urlKey&&'keyStaff' in d){if(d.keyStaff){setSelf({id:d.keyStaff,key:urlKey});selfLost=false;keyBad=false}else keyBad=true;urlKey=null}
+ appUrl=d.appUrl||'';
  if(d.version)$('#ver').textContent=`v${d.version}（${d.updated}更新）`;
  admin=!!d.admin;loaded=true;lastLoad=Date.now();done();render()}
 let selfLost=false;
@@ -270,7 +282,7 @@ let lastLoad=0,loading=false;
 async function load(quiet){if(loading)return;loading=true;if(!quiet)$('#status').textContent='読み込み中…';
  try{apply(await gas('apiLoad',auth()))}catch(e){$('#status').textContent='データを読み込めませんでした：'+e.message}
  loading=false}
-function done(){$('#status').textContent=admin?'管理者として表示中：月ごとの「シフトを確定する」で休みを一括確定できます。会社の予定は下の欄で追加・編集できます。':selfLost?'暗証番号が変わったため、本人確認をやり直してください。':'';
+function done(){$('#status').textContent=admin?'管理者として表示中：月ごとの「シフトを確定する」で休みを一括確定できます。会社の予定は下の欄で追加・編集できます。':keyBad?'この専用URLは使えなくなっています。管理者に新しいURLをもらうか、名前と暗証番号で入ってください。':selfLost?'暗証番号や専用URLが変わったため、本人確認をやり直してください。':'';
  $('#adminIn').hidden=admin;$('#adminOut').hidden=!admin;$('#adminSum').textContent=admin?'管理者メニュー（ログイン中）':'管理者メニュー'}
 const errText=e=>(e&&e.message)||'操作できませんでした。';
 
@@ -288,7 +300,7 @@ function render(){
    const warn=ev.some(e=>e.kind==='mtg')&&rs.some(r=>r.level!=='p'&&r.level!=='w'&&r.status!=='no');
    return{d,k,wd,rs,ev,off,warn,hc:heads(k,wd,rs),cls:(wd==2||off?' closed':'')+(warn?' warn':'')}});
   const lane=(L,f)=>info.map(c=>c?`<div class="pc l${L}${c.cls}" data-d="${c.k}">${f(c)}</div>`:`<div class="pc l${L} nil"></div>`).join('');
-  const role=R=>c=>c.rs.filter(r=>(st(r.staff).role||'社員')===R).map(chip).join('')+(c.wd===2||c.off?'':sorted().filter(s=>(s.role||'社員')===R&&s.showFixed!==false&&!baseDays(s).includes(c.wd)&&!c.rs.some(r=>r.staff===s.id)).map(s=>`<span class="chip fx" title="押すと出勤にできます" data-fx="${esc(s.id)}"><span class="nm">${esc(s.name)}</span>固休</span>`).join(''));
+  const role=R=>c=>c.rs.filter(r=>(st(r.staff).role||'社員')===R).map(chip).join('')+(c.wd===2||c.off?'':sorted().filter(s=>(s.role||'社員')===R&&s.showFixed!==false&&!baseDays(s).includes(c.wd)&&!c.rs.some(r=>r.staff===s.id)).map(s=>`<span class="chip fx" title="押すと出勤にできます" data-fx="${esc(s.id)}">${esc(ini(s.name))}固</span>`).join(''));
   h+='<div class="wrow">'+
    info.map(c=>c?`<button class="pc l0${c.cls}" data-d="${c.k}" aria-label="${m+1}月${c.d}日"><span class="dn ${c.wd==0?'sun':c.wd==6?'sat':''}${c.k==today?' td':''}">${c.d}</span>${c.wd==2?'<span class="tag">定休</span>':c.off?'<span class="tag">休業</span>':loaded?`<span class="cnt${c.hc.n<minStaff?' low':''}" title="出勤予定の人数">${fmt(c.hc.n)}人${c.hc.t?'(△'+c.hc.t+')':''}</span>`:''}</button>`:'<div class="pc l0 nil"></div>').join('')+
    lane(1,c=>c.ev.map(e=>`<span class="ev k-${kd(e)}" title="${esc(e.title)}">${c.k===e.date||c.wd===0||c.d===1?esc(e.title):'&nbsp;'}</span>`).join(''))+
@@ -304,14 +316,23 @@ function render(){
   return `<tr><td>${esc(s.name)}</td><td>${esc(s.role)}</td><td class="n${ov&&rs.length>2?' over':''}">${rs.length}</td><td class="n${ov&&we>2?' over':''}">${we}</td><td class="n">${ok}</td></tr>`}).join('')
   :`<tr><td colspan="5" style="color:var(--mute)">${admin?'下の「スタッフ登録」から名前を追加してください。':'スタッフがまだ登録されていません。管理者に登録を頼んでください。'}</td></tr>`;
  $('#staffBox').hidden=!admin;
- if(admin)$('#staffList').innerHTML='<p class="tag">曜日ボタン＝基本の出勤日（黒が出勤）。人数の計算に使います。</p>'+list.map(s=>{const bd=baseDays(s);return `<div class="srow"><span>${esc(s.name)}</span><select data-role="${esc(s.id)}" aria-label="区分">${['経営者','社員','パート'].map(o=>`<option${o===s.role?' selected':''}>${o}</option>`).join('')}</select><select data-wt="${esc(s.id)}" aria-label="人数">${[1,0.5].map(v=>`<option value="${v}"${(+s.weight||1)===v?' selected':''}>${v}人分</option>`).join('')}</select><span class="wk">${WD.map((w,i)=>`<button class="${bd.includes(i)?'on':''}" data-wk="${esc(s.id)}" data-i="${i}" aria-pressed="${bd.includes(i)}">${w}</button>`).join('')}</span><button class="sm" data-delstaff="${esc(s.id)}">削除</button><label class="tag" style="grid-column:1/-1;display:flex;align-items:center;gap:6px"><input type="checkbox" data-sf="${esc(s.id)}"${s.showFixed===false?'':' checked'}>出勤曜日以外に「固休」を表示する</label><input type="text" class="half" data-half="${esc(s.id)}" value="${esc(s.half||'')}" maxlength="40" placeholder="0.5人分になる日（例：日曜、10日、月末）"><input type="password" class="pin" data-pin="${esc(s.id)}" inputmode="numeric" maxlength="4" autocomplete="new-password" placeholder="${s.hasPin?'本人の暗証番号：設定済み（変えるときだけ4桁を入力）':'本人の暗証番号：未設定（4桁を入力）'}" aria-label="${esc(s.name)}さんの暗証番号"></div>`}).join('');
+ if(admin)$('#staffList').innerHTML='<p class="tag">曜日ボタン＝基本の出勤日（黒が出勤）。人数の計算に使います。</p>'+
+  `<p class="tag">専用URL：開くとその人として自動で入れます（名前・暗証番号はいりません）。本人にだけ送ってください。流出したら「URLを作り直す」で古いURLが使えなくなります。${appUrl?`<br>元のURL：${esc(appUrl)}（本番の /exec でなければ、スクリプト プロパティ APP_URL に本番のURLを入れてください）`:'<br><b>本番のURLが分かりません。スクリプト プロパティ APP_URL に本番のURL（…/exec）を入れてください。</b>'}</p>`+list.map(s=>{const bd=baseDays(s);return `<div class="srow"><span>${esc(s.name)}</span><select data-role="${esc(s.id)}" aria-label="区分">${['経営者','社員','パート'].map(o=>`<option${o===s.role?' selected':''}>${o}</option>`).join('')}</select><select data-wt="${esc(s.id)}" aria-label="人数">${[1,0.5].map(v=>`<option value="${v}"${(+s.weight||1)===v?' selected':''}>${v}人分</option>`).join('')}</select><span class="wk">${WD.map((w,i)=>`<button class="${bd.includes(i)?'on':''}" data-wk="${esc(s.id)}" data-i="${i}" aria-pressed="${bd.includes(i)}">${w}</button>`).join('')}</span><button class="sm" data-delstaff="${esc(s.id)}">削除</button><label class="tag" style="grid-column:1/-1;display:flex;align-items:center;gap:6px"><input type="checkbox" data-sf="${esc(s.id)}"${s.showFixed===false?'':' checked'}>出勤曜日以外に「固休」を表示する</label><input type="text" class="half" data-half="${esc(s.id)}" value="${esc(s.half||'')}" maxlength="40" placeholder="0.5人分になる日（例：日曜、10日、月末）"><input type="password" class="pin" data-pin="${esc(s.id)}" inputmode="numeric" maxlength="4" autocomplete="new-password" placeholder="${s.hasPin?'本人の暗証番号：設定済み（変えるときだけ4桁を入力）':'本人の暗証番号：未設定（4桁を入力）'}" aria-label="${esc(s.name)}さんの暗証番号">${urlRow(s)}</div>`}).join('');
  const lk=locked(mk);$('#lockBar').innerHTML=(lk?`<b>${m+1}月のシフトは確定済みです。</b>`:`<span class="tag">${m+1}月はまだ確定していません。</span>`)+(admin?`<label class="minr">1日の最低人数<input type="number" id="minIn" min="1" max="20" step="0.5" value="${minStaff}">人</label><button class="btn ${lk?'':'pri'}" id="lockBtn">${lk?'確定を解除する':m+1+'月のシフトを確定する'}</button>`:'');
  $('#evForm').hidden=!admin;$('#sumBox').hidden=!admin;$('#evListT').style.marginTop=admin?'22px':'0';renderEvList(y,m);
  if(sel&&!$('#sheet').hidden)renderSheet(true);
  if(!$('#rev').hidden)renderRev();
 }
+// 管理者：スタッフごとの専用URL（…/exec?k=合言葉）
+function urlRow(s){if(!s.key)return `<div class="url"><span class="tag">専用URL：まだありません</span><button class="sm" data-mkkey="${esc(s.id)}">専用URLを作る</button></div>`;
+ const u=(appUrl||'（本番のURL）')+'?k='+s.key;
+ return `<div class="url"><input type="text" readonly value="${esc(u)}" data-url="${esc(s.id)}" aria-label="${esc(s.name)}さんの専用URL"><button class="sm" data-copy="${esc(s.id)}">コピー</button><button class="sm" data-mkkey="${esc(s.id)}" data-again="1">URLを作り直す</button></div>`}
+async function copyUrl(id){const inp=document.querySelector(`[data-url="${CSS.escape(id)}"]`);if(!inp)return;const v=inp.value,okMsg=st(id).name+'さんの専用URLをコピーしました。';
+ try{await navigator.clipboard.writeText(v);$('#status').textContent=okMsg;return}catch(e){}
+ inp.focus();inp.select();try{if(document.execCommand('copy')){$('#status').textContent=okMsg;return}}catch(e){}
+ $('#status').textContent='自動でコピーできませんでした。URLの欄を長押し（パソコンは選んで command + C）してコピーしてください。'}
 function renderWho(){const s=self&&staff.find(x=>x.id===self.id);
- $('#who').innerHTML=s?`<span><b>${esc(s.name)}さん</b>として入力中</span><button class="sm" data-switch="1">別の人に切り替え</button>`
+ $('#who').innerHTML=s?`<span><b>${esc(s.name)}さん</b>として入力中${self.key?'（専用URL）':''}</span><button class="sm" data-switch="1">別の人に切り替え</button>`
   :loaded&&!admin?`<span class="tag">休み希望を出すには、はじめに名前と暗証番号を入れてください。</span><button class="sm" data-switch="1">名前と暗証番号を入れる</button>`:''}
 // 次の締め切り：15日までは翌月分（パート10日・社員15日）、16日からは翌々月分。過ぎた方は出さない
 function renderDeadline(){const t=new Date(),d=t.getDate(),base=new Date(t.getFullYear(),t.getMonth()+(d>15?1:0),1);
@@ -332,10 +353,25 @@ function renderSheet(keep){
  $('#sTitle').textContent=`${dt.getMonth()+1}月${dt.getDate()}日（${WD[dt.getDay()]}）`;
  const ev=evOn(k),rs=reqs.filter(r=>r.date===k).sort((a,b)=>ord(st(a.staff))-ord(st(b.staff)));
  const mine=r=>!!(self&&r.staff===self.id),lk=locked(k.slice(0,7));
- $('#sList').innerHTML=ev.map(e=>`<li><span class="ev k-${kd(e)}">${esc(e.title)}</span><span class="note">${KIND[kd(e)]}${kd(e)==='mtg'?'・全員出勤':''}${e.note?' ／ '+esc(e.note):''}${e.end&&e.end!==e.date?'（'+md(e.date)+'〜'+md(e.end)+'）':''}</span>${admin?`<button class="sm" data-edev="${esc(e.id)}">編集</button><button class="sm" data-delev="${esc(e.id)}">削除</button>`:''}</li>`).join('')+
-  rs.map(r=>`<li>${chip(r)}<span class="note">${esc(r.note)}${r.level==='x'&&!(admin||mine(r))?(r.note?' ／ ':'')+helpText(r):''}</span>${admin&&r.level==='t'&&lk?`<button class="sm" data-flip="${esc(r.id)}">${r.status==='no'?'休みにする':'出勤にする'}</button>`:''}${admin||(mine(r)&&!lk)?`<button class="sm" data-del="${esc(r.id)}">取消</button>`:''}${r.level==='x'&&(admin||mine(r))?helpSelect(r):''}</li>`).join('')||
-  '<li><span class="note">まだ希望はありません。</span></li>';
- $('#form').hidden=closed;$('#send').hidden=closed;$('#closedMsg').hidden=!closed;$('#closedMsg').textContent=offE?`この日は臨時休業（${offE.title}）です。`:'火曜日は定休日です。';
+ const wd=dt.getDay(),hc=heads(k,wd,rs),fmt=n=>Number.isInteger(n)?n:n.toFixed(1);
+ const btns=r=>`${admin&&r.level==='t'&&lk?`<button class="sm" data-flip="${esc(r.id)}">${r.status==='no'?'休みにする':'出勤にする'}</button>`:''}${admin||(mine(r)&&!lk)?`<button class="sm" data-del="${esc(r.id)}">取消</button>`:''}${r.level==='x'&&(admin||mine(r))?helpSelect(r):''}`;
+ const noteOf=r=>[r.note?esc(r.note):'',r.level==='x'&&!(admin||mine(r))?helpText(r):''].filter(Boolean).join(' ／ ');
+ // 1人分の状況：出勤／×・△（確定か）／一部いない／固休／出（固休の日に出勤）
+ const stat=(s,r)=>{if(!r)return baseDays(s).includes(wd)?['出勤','']:['固休','off'];
+  const kt=r.status==='ok'||r.level==='a'?' <span class="kt ok">確定</span>':r.status==='no'?' <span class="kt ok">確定</span>':' <span class="kt">未確定</span>';
+  if(r.level==='w')return[`出（固休の日に出勤${r.time?'・'+esc(r.time):''}）`,''];
+  if(r.level==='p')return[`一部いない（${esc(r.time||'')}）`,'part'];
+  if(r.level==='a')return['休（確定）','rest'];
+  if(r.status==='no')return['△だったが出勤'+kt,''];
+  return[(r.level==='t'?'△ できれば休み':'× 休み希望')+kt,'rest']};
+ const row=(s,r)=>{const[t,c]=stat(s,r);return `<li class="sr"><span class="sn ${RC[s.role]||'r1'}">${esc(s.name)}</span><span class="ss ${c}">${t}</span>${r&&noteOf(r)?`<span class="note">${noteOf(r)}</span>`:''}${r?btns(r):''}</li>`};
+ const known=new Set(staff.map(x=>x.id));
+ $('#sList').innerHTML=(closed?'':`<li class="hd"><span>出勤予定</span><span class="cnt${hc.n<minStaff?' low':''}" style="margin-left:0;font-size:16px">${fmt(hc.n)}人${hc.t?'（△'+hc.t+'）':''}</span><span class="tag">${lk?'この月は確定済み':'まだ確定していません'}</span></li>`)+
+  ev.map(e=>`<li><span class="ev k-${kd(e)}">${esc(e.title)}</span><span class="note">${KIND[kd(e)]}${kd(e)==='mtg'?'・全員出勤':''}${e.note?' ／ '+esc(e.note):''}${e.end&&e.end!==e.date?'（'+md(e.date)+'〜'+md(e.end)+'）':''}</span>${admin?`<button class="sm" data-edev="${esc(e.id)}">編集</button><button class="sm" data-delev="${esc(e.id)}">削除</button>`:''}</li>`).join('')+
+  (closed?'':sorted().map(s=>row(s,rs.find(r=>r.staff===s.id))).join('')+rs.filter(r=>!known.has(r.staff)).map(r=>row(st(r.staff),r)).join(''));
+ // 見るだけ：本人確認していないスタッフは入力欄を出さない
+ const canIn=admin||!!self;$('#viewOnly').hidden=closed||canIn;
+ $('#form').hidden=closed||!canIn;$('#send').hidden=closed||!canIn;$('#closedMsg').hidden=!closed;$('#closedMsg').textContent=offE?`この日は臨時休業（${offE.title}）です。`:'火曜日は定休日です。';
  lvChange();$('#evBox').hidden=!admin;
  // 名前：管理者は選べる。スタッフは本人に固定
  $('#nameAdmin').hidden=!admin;$('#nameSelf').hidden=admin;
@@ -355,10 +391,10 @@ function lvChange(){const v=document.querySelector('input[name=lv]:checked').val
  $('#fHelper').hidden=document.querySelector('input[name=hp]:checked').value!=='ok';
  $('label[for=fTime]').textContent=v==='w'?'出られる時間':'いない時間';$('#fTime').placeholder=v==='w'?'時間だけなら（例：〜12時）。空欄なら1日':'例：17時〜外出、〜13時'}
 const msg=t=>$('#msg').textContent=t;
-function openDay(k,fx){if(loaded&&!admin&&!self){pendingDay=[k,fx];return openId()}
+function openDay(k,fx){pendingFx=!admin&&!self&&fx?fx:null;
  sel=k;msg('');$('#fNote').value='';$('#fTime').value='';document.querySelector('input[name=hp][value=""]').checked=true;
  if(fx){$('input[name=lv][value=w]').checked=true}renderSheet();$('#sheet').hidden=false}
-let pendingDay=null;
+let pendingFx=null;
 function closeSheet(){$('#sheet').hidden=true;sel=null}
 
 async function send(){
@@ -464,13 +500,18 @@ $('#eSave').onclick=async()=>{const em=t=>$('#eMsg').textContent=t;
  b.disabled=false};
 $('#sAdd').onclick=()=>{const name=$('#sName').value.trim();if(!name)return;
  act(async()=>{await call('addStaff',{name:name.slice(0,12),role:$('#sRole').value});$('#sName').value=''})};
-$('#staffList').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;const id=t.dataset.delstaff;
+$('#staffList').addEventListener('click',e=>{if(e.target.dataset&&e.target.dataset.url){e.target.select();return}
+ const t=e.target.closest('button');if(!t)return;const id=t.dataset.delstaff;
+ if(t.dataset.copy)return copyUrl(t.dataset.copy);
+ if(t.dataset.mkkey){const sid=t.dataset.mkkey,nm=st(sid).name;
+  const go=()=>act(async()=>{await call('makeKey',{id:sid});$('#status').textContent=nm+'さんの専用URLを'+(t.dataset.again?'作り直しました。古いURLはもう使えません。':'作りました。');});
+  if(t.dataset.again)ask(`${nm}さんの専用URLを作り直しますか？今のURLは使えなくなります。`,'作り直す').then(y=>{if(y)go()});else go();return}
  if(id){const s=staff.find(x=>x.id===id);ask(`${s?s.name:''}さんを削除しますか？（入っている休み希望は「削除済み」と表示されます）`,'削除する').then(yes=>{if(yes)act(()=>call('deleteStaff',{id}))})}
  if(t.dataset.wk){const s=staff.find(x=>x.id===t.dataset.wk);if(!s)return;const i=+t.dataset.i,bd=baseDays(s);
   const nd=bd.includes(i)?bd.filter(x=>x!==i):[...bd,i].sort();act(()=>call('updateStaff',{id:s.id,field:'days',value:nd}))}});
 
 // ---------------------------------------------------------------- 本人確認（スタッフの4桁暗証番号）
-function openId(){$('#sheet').hidden=true;$('#idMsg').textContent='';$('#idPin').value='';
+function openId(){$('#idMsg').textContent='';$('#idPin').value='';
  $('#idName').innerHTML='<option value="">選んでください</option>'+sorted().map(s=>`<option value="${esc(s.id)}"${self&&s.id===self.id?' selected':''}>${esc(s.name)}${s.hasPin?'':'（暗証番号が未設定）'}</option>`).join('');
  $('#idSheet').hidden=false;$('#idName').focus()}
 async function idOk(){const id=$('#idName').value,v=$('#idPin').value.trim(),m=$('#idMsg');
@@ -479,11 +520,11 @@ async function idOk(){const id=$('#idName').value,v=$('#idPin').value.trim(),m=$
  if(!/^\d{4}$/.test(v))return m.textContent='暗証番号は4桁の数字です。';
  const b=$('#idOk');b.disabled=true;m.textContent='';
  try{await gas('apiVerifyStaff',id,v);setSelf({id,pin:v});selfLost=false;$('#idSheet').hidden=true;done();render();
-  if(pendingDay){const[k,fx]=pendingDay;pendingDay=null;openDay(k,fx&&self.id===fx?fx:null)}}
+  if(!$('#sheet').hidden){if(pendingFx&&pendingFx===self.id){$('input[name=lv][value=w]').checked=true}pendingFx=null;msg('');renderSheet()}}
  catch(e){m.textContent=errText(e)}
  b.disabled=false}
 $('#idOk').onclick=idOk;$('#idPin').addEventListener('keydown',e=>{if(e.key==='Enter')idOk()});
-$('#idClose').onclick=()=>{$('#idSheet').hidden=true;pendingDay=null};
+$('#idClose').onclick=()=>{$('#idSheet').hidden=true};
 $('#who').addEventListener('click',e=>{if(e.target.closest('[data-switch]'))openId()});
 
 // ---------------------------------------------------------------- 管理者ログイン（暗証番号）
@@ -506,6 +547,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 setInterval(()=>{if(document.visibilityState==='visible'&&!busy()&&Date.now()-lastLoad>55000)load(true)},60000);
 
 render();
-load();
+// 専用URLの合言葉（?k=…）を読み取ってから読み込む
+try{google.script.url.getLocation(l=>{const k=l&&l.parameter&&l.parameter.k;if(k)urlKey=String(k);load()})}catch(e){load()}
 }</script>
 </body></html>

@@ -5,7 +5,9 @@
  * 1行1件で保存する。画面（index.html）からは google.script.run で
  *   apiLoad(auth)                 … 全データの読み込み
  *   apiCall(action, payload, auth) … 書き込み（LockServiceで排他）→ 全データを返す
- * を呼ぶ。auth = { device: 端末ID, pin: 管理者暗証番号（任意）, self: { id: スタッフID, pin: 本人の4桁暗証番号 }（任意） }
+ * を呼ぶ。auth = { device: 端末ID, pin: 管理者暗証番号（任意）,
+ *                 self: { id: スタッフID, pin: 本人の4桁暗証番号 } または { id, key: 専用URLの合言葉 }（任意）,
+ *                 key: 専用URL（…/exec?k=合言葉）で開いたときの合言葉（任意） }
  *
  * 初回は エディタで setup() → importData() を1回ずつ実行する（README参照）。
  */
@@ -18,7 +20,7 @@ const APP_VERSION = '1.1';
 const APP_UPDATED = '2026-12-23';
 
 const SHEETS = {
-  staff: ['id', 'name', 'role', 'order', 'days', 'weight', 'half', 'showFixed', 'at', 'pin'],
+  staff: ['id', 'name', 'role', 'order', 'days', 'weight', 'half', 'showFixed', 'at', 'pin', 'key'],
   events: ['id', 'date', 'end', 'title', 'kind', 'note'],
   requests: ['id', 'staff', 'date', 'level', 'status', 'time', 'note', 'by', 'at', 'help', 'helper'],
   months: ['id', 'locked', 'at'],
@@ -130,7 +132,14 @@ function exportData() {
 
 function apiLoad(auth) {
   auth = auth || {};
-  return loadAll_(isAdmin_(auth.pin), auth.self);
+  const admin = isAdmin_(auth.pin);
+  const d = loadAll_(admin, auth.self);
+  // 専用URLで開いたとき：合言葉からその人を探して返す（画面はこれを本人として覚える）
+  if (auth.key) {
+    const s = readTable_('staff').find(x => x.key && x.key === String(auth.key));
+    d.keyStaff = s ? s.id : '';
+  }
+  return d;
 }
 
 /** スタッフの本人確認（初回の名前＋暗証番号）。OKなら true、違えばエラー。 */
@@ -148,7 +157,7 @@ function apiCall(action, payload, auth) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) throw new Error('混み合っています。少し待ってからもう一度お試しください。');
   try {
-    const self = auth.self && checkStaffPin_(auth.self.id, auth.self.pin) ? String(auth.self.id) : '';
+    const self = auth.self && checkSelf_(auth.self) ? String(auth.self.id) : '';
     h.fn(payload || {}, { admin: admin, self: self, device: String(auth.device || '').slice(0, 80) });
     SpreadsheetApp.flush();
   } finally {
@@ -161,10 +170,16 @@ function loadAll_(admin, self) {
   const settings = readTable_('settings').find(s => s.id === 'main') || {};
   const staff = readTable_('staff');
   let selfOk = null; // 本人情報が送られてこなかったときは null（判定しない）
-  if (self && self.id) { selfOk = false; try { selfOk = checkStaffPin_(self.id, self.pin, staff); } catch (e) { selfOk = false; } }
+  if (self && self.id) { selfOk = false; try { selfOk = checkSelf_(self, staff); } catch (e) { selfOk = false; } }
   return {
     // 暗証番号そのものは送らず、設定済みかどうかだけ送る
-    staff: staff.map(s => { const o = Object.assign({}, s); o.hasPin = !!s.pin; delete o.pin; return o; }),
+    // 暗証番号・合言葉は送らない（合言葉は管理者にだけ、専用URLの一覧用に送る）
+    staff: staff.map(s => {
+      const o = Object.assign({}, s); o.hasPin = !!s.pin; o.hasKey = !!s.key;
+      delete o.pin; if (!admin) delete o.key;
+      return o;
+    }),
+    appUrl: admin ? appUrl_() : '',
     selfOk: selfOk,
     version: APP_VERSION,
     updated: APP_UPDATED,
@@ -189,6 +204,27 @@ function isAdmin_(pin) {
   if (pins.indexOf(pin) >= 0) return true;
   cache.put('pinfail', String(fails + 1), 600);
   return false;
+}
+
+/** 本人の確認：専用URLの合言葉か、4桁の暗証番号のどちらかが合えばOK。 */
+function checkSelf_(self, staff) {
+  if (!self || !self.id) return false;
+  if (self.key) {
+    const s = (staff || readTable_('staff')).find(x => x.id === String(self.id));
+    return !!(s && s.key && s.key === String(self.key));
+  }
+  return checkStaffPin_(self.id, self.pin, staff);
+}
+
+/** 専用URLの元になる本番のURL。スクリプト プロパティ APP_URL があればそれ（…/exec）を使う。 */
+function appUrl_() {
+  const p = PropertiesService.getScriptProperties().getProperty('APP_URL');
+  if (p) return p;
+  try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; }
+}
+
+function newKey_() {
+  return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').slice(0, 40);
 }
 
 /** スタッフ本人の暗証番号（4桁）を照合する。10回続けて間違えるとそのスタッフは10分止める。 */
@@ -220,6 +256,7 @@ const HANDLERS = {
   addStaff: { admin: true, fn: addStaff_ },
   updateStaff: { admin: true, fn: updateStaff_ },
   deleteStaff: { admin: true, fn: deleteStaff_ },
+  makeKey: { admin: true, fn: makeKey_ },
 };
 
 function addRequest_(p, ctx) {
@@ -397,6 +434,15 @@ function updateStaff_(p) {
       break;
     default: throw new Error('変更できない項目です。');
   }
+  writeTable_('staff', staff);
+}
+
+/** 専用URLの合言葉を作る（作り直すと古いURLは使えなくなる）。 */
+function makeKey_(p) {
+  const staff = readTable_('staff');
+  const s = staff.find(x => x.id === p.id);
+  if (!s) throw new Error('スタッフが見つかりません。');
+  s.key = newKey_();
   writeTable_('staff', staff);
 }
 
